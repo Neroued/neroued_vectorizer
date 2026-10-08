@@ -27,7 +27,6 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(GNUInstallDirs)
 
 # ── Options ──────────────────────────────────────────────────────────────────
-option(NV_BUILD_EVAL "Build the vectorize evaluation library" ON)
 option(NV_BUILD_APPS "Build CLI applications" ON)
 option(NV_BUILD_TESTS "Build unit tests" ON)
 option(NV_BUILD_PYTHON "Build Python bindings (requires pybind11)" OFF)
@@ -99,14 +98,6 @@ if(NOT POTRACE_LIBRARY OR NOT POTRACE_INCLUDE_DIR)
         "  macOS:        brew install potrace\n"
         "  Windows:      set POTRACE_ROOT to installation prefix")
 endif()
-
-# ── nanosvg (vendored single-header SVG parser) ──────────────────────────────
-add_library(nanosvg STATIC 3rdparty/nanosvg/nanosvg_impl.cpp)
-target_include_directories(nanosvg SYSTEM PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty)
-target_compile_options(nanosvg PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:/w>
-    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-w>)
 
 # ── Main library ─────────────────────────────────────────────────────────────
 add_library(neroued_vectorizer STATIC
@@ -180,11 +171,6 @@ target_compile_options(neroued_vectorizer PRIVATE
     $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/O2>
     $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<CONFIG:Release>>:-O3>
     $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<CONFIG:RelWithDebInfo>>:-O2 -g>)
-
-# ── Eval library ─────────────────────────────────────────────────────────────
-if(NV_BUILD_EVAL)
-    add_subdirectory(eval)
-endif()
 
 # ── CLI apps ─────────────────────────────────────────────────────────────────
 if(NV_BUILD_APPS)

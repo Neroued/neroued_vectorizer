@@ -25,21 +25,13 @@ compile_commands.json
 .DS_Store
 Thumbs.db
 
-# Test artifacts (generated per run)
+# Local artifacts
 *.log
-test_data/images/results/
-test_data/eval_out/
-test_data/eval_report.json
-test_data/baselines/current/*.svg
-test_data/baselines/current/*_report.png
-test_data/history.csv
-
-# Test images (user-provided, too large for git)
-test_data/images/simple/
-test_data/images/complex/
+.pytest_cache/
 
 # Python bindings build
 dist/
+wheelhouse/
 *.egg-info/
 *.whl
 __pycache__/

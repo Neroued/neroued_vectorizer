@@ -38,7 +38,7 @@ jobs:
           BASE="${{ github.event.pull_request.base.sha }}"
           FILES=$(git diff --name-only --diff-filter=ACM "$BASE" HEAD \
             | grep -E '\.(cpp|h|hpp|cc|cxx)$' \
-            | grep -E '^(src|include|python|tests|apps|eval)/' || true)
+            | grep -E '^(src|include|python|tests|apps)/' || true)
 
           if [ -z "$FILES" ]; then
             echo "No C++ files changed, skipping."
@@ -102,7 +102,7 @@ jobs:
           ccache -z
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DNV_BUILD_TESTS=ON -DNV_BUILD_EVAL=ON -DNV_BUILD_APPS=ON
+            -DNV_BUILD_TESTS=ON -DNV_BUILD_APPS=ON
 
       # ── macOS ─────────────────────────────────────────────────────────────
       - name: Install dependencies (macOS)
@@ -127,7 +127,7 @@ jobs:
           ccache -z
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DNV_BUILD_TESTS=ON -DNV_BUILD_EVAL=ON -DNV_BUILD_APPS=ON
+            -DNV_BUILD_TESTS=ON -DNV_BUILD_APPS=ON
 
       # ── Windows ───────────────────────────────────────────────────────────
       - name: Cache vcpkg packages (Windows)
@@ -154,7 +154,7 @@ jobs:
           -DVCPKG_TARGET_TRIPLET=${{ env.WIN_VCPKG_TRIPLET }}
           -DPOTRACE_ROOT=${{ env.WIN_POTRACE_ROOT }}
           -DCMAKE_BUILD_TYPE=Release
-          -DNV_BUILD_TESTS=ON -DNV_BUILD_EVAL=ON -DNV_BUILD_APPS=ON
+          -DNV_BUILD_TESTS=ON -DNV_BUILD_APPS=ON
 
       # ── Build & test ──────────────────────────────────────────────────────
       - name: Build
@@ -226,7 +226,7 @@ jobs:
 
       - name: Run tests
         run: |
-          pip install pytest numpy opencv-python-headless
+          pip install pytest numpy
           pytest python/tests -v
         env:
           NV_DLL_DIR: ${{ runner.os == 'Windows' && format('{0}/installed/{1}/bin', env.WIN_VCPKG_ROOT, env.WIN_VCPKG_TRIPLET) || '' }}

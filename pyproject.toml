@@ -40,7 +40,6 @@ cmake.args = [
     "-DNV_BUILD_PYTHON=ON",
     "-DNV_BUILD_APPS=OFF",
     "-DNV_BUILD_TESTS=OFF",
-    "-DNV_BUILD_EVAL=OFF",
 ]
 cmake.build-type = "Release"
 wheel.packages = ["python/neroued_vectorizer"]

@@ -1,3 +1,4 @@
+#include "detail/thread_pool.h"
 #include "detail/types.h"
 
 #include <opencv2/core.hpp>
@@ -568,31 +569,35 @@ GradientExtraction ExtractGradients(const ImageData& img, const VectorizerConfig
 
     // 1. Mark smooth pixels (4-neighbors differ <= kMaxNeighborStep per channel)
     std::vector<uint8_t> smooth(n, 0);
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            const int idx = y * w + x;
-            if (!IsOpaqueEnough(img, idx)) continue;
-            const auto c = SampleRgb255(img, idx, grayscale);
-            bool ok      = true;
-            for (const auto& [dx, dy] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
-                const int xx = x + dx, yy = y + dy;
-                if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-                const int j = yy * w + xx;
-                if (!IsOpaqueEnough(img, j)) {
-                    ok = false;
-                    break;
-                }
-                const auto nb = SampleRgb255(img, j, grayscale);
-                if (std::abs(c[0] - nb[0]) > kMaxNeighborStep ||
-                    std::abs(c[1] - nb[1]) > kMaxNeighborStep ||
-                    std::abs(c[2] - nb[2]) > kMaxNeighborStep) {
-                    ok = false;
-                    break;
-                }
-            }
-            smooth[idx] = ok ? 1 : 0;
-        }
-    }
+    ParallelChunks(static_cast<size_t>(h), std::max<size_t>(1, 32768 / std::max(w, 1)),
+                   [&](size_t y0, size_t y1) {
+                       for (int y = static_cast<int>(y0); y < static_cast<int>(y1); ++y) {
+                           for (int x = 0; x < w; ++x) {
+                               const int idx = y * w + x;
+                               if (!IsOpaqueEnough(img, idx)) continue;
+                               const auto c = SampleRgb255(img, idx, grayscale);
+                               bool ok      = true;
+                               for (const auto& [dx, dy] :
+                                    {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+                                   const int xx = x + dx, yy = y + dy;
+                                   if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                                   const int j = yy * w + xx;
+                                   if (!IsOpaqueEnough(img, j)) {
+                                       ok = false;
+                                       break;
+                                   }
+                                   const auto nb = SampleRgb255(img, j, grayscale);
+                                   if (std::abs(c[0] - nb[0]) > kMaxNeighborStep ||
+                                       std::abs(c[1] - nb[1]) > kMaxNeighborStep ||
+                                       std::abs(c[2] - nb[2]) > kMaxNeighborStep) {
+                                       ok = false;
+                                       break;
+                                   }
+                               }
+                               smooth[idx] = ok ? 1 : 0;
+                           }
+                       }
+                   });
 
     // 2. Keep only sloping pixels (some pixel `far` away differs by >= 2 levels)
     const int far = std::clamp(std::min(w, h) / 32, 4, 64);
@@ -605,25 +610,29 @@ GradientExtraction ExtractGradients(const ImageData& img, const VectorizerConfig
                                                       {-far * 3 / 4, far * 3 / 4},
                                                       {-far * 3 / 4, -far * 3 / 4}}};
     std::vector<uint8_t> sloping(n, 0);
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            const int idx = y * w + x;
-            if (!smooth[idx]) continue;
-            const auto c = SampleRgb255(img, idx, grayscale);
-            for (const auto& [dx, dy] : offsets) {
-                const int xx = x + dx, yy = y + dy;
-                if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-                const int j = yy * w + xx;
-                if (!IsOpaqueEnough(img, j)) continue;
-                const auto nb = SampleRgb255(img, j, grayscale);
-                if (std::abs(c[0] - nb[0]) >= 2.0 || std::abs(c[1] - nb[1]) >= 2.0 ||
-                    std::abs(c[2] - nb[2]) >= 2.0) {
-                    sloping[idx] = 1;
-                    break;
-                }
-            }
-        }
-    }
+    ParallelChunks(static_cast<size_t>(h), std::max<size_t>(1, 32768 / std::max(w, 1)),
+                   [&](size_t y0, size_t y1) {
+                       for (int y = static_cast<int>(y0); y < static_cast<int>(y1); ++y) {
+                           for (int x = 0; x < w; ++x) {
+                               const int idx = y * w + x;
+                               if (!smooth[idx]) continue;
+                               const auto c = SampleRgb255(img, idx, grayscale);
+                               for (const auto& [dx, dy] : offsets) {
+                                   const int xx = x + dx, yy = y + dy;
+                                   if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                                   const int j = yy * w + xx;
+                                   if (!IsOpaqueEnough(img, j)) continue;
+                                   const auto nb = SampleRgb255(img, j, grayscale);
+                                   if (std::abs(c[0] - nb[0]) >= 2.0 ||
+                                       std::abs(c[1] - nb[1]) >= 2.0 ||
+                                       std::abs(c[2] - nb[2]) >= 2.0) {
+                                       sloping[idx] = 1;
+                                       break;
+                                   }
+                               }
+                           }
+                       }
+                   });
 
     // 3. Connected sloping components, largest first
     std::vector<uint8_t> seen(n, 0);

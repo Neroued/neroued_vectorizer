@@ -123,9 +123,21 @@
             <div class="field">
               <span class="field-label">组合方式 <span class="mono-dim">method</span></span>
               <div class="segmented segmented-full" id="methodGroup">
-                <button class="seg-btn active" data-method="Abutting" title="相邻形状严格共享水密边界">水密法 Abutting</button>
-                <button class="seg-btn" data-method="Overlapping" title="外层填实内部不透明孔洞，层次叠放">覆盖叠层 Overlapping</button>
+                <button class="seg-btn active" data-method="Auto" title="智能选择：插画/照片/图标自动使用覆盖叠层，黑白/线稿使用水密法">自动 Auto</button>
+                <button class="seg-btn" data-method="Abutting" title="相邻形状严格共享水密边界">水密法</button>
+                <button class="seg-btn" data-method="Overlapping" title="外层填实内部不透明孔洞，层次叠放">覆盖叠层</button>
               </div>
+            </div>
+
+            <div class="field">
+              <label for="cfg_max_working_dim" class="field-label">工作分辨率上限 <span class="mono-dim">max_working_dim</span></label>
+              <select id="cfg_max_working_dim" class="select-full">
+                <option value="0">自动（插画/照片 1280px · Logo 2048px）</option>
+                <option value="1024">1024 px（极速预览）</option>
+                <option value="1280">1280 px（均衡推荐）</option>
+                <option value="2048">2048 px（超高清细节）</option>
+                <option value="-1">关闭缩放（原始全分辨率）</option>
+              </select>
             </div>
 
             <div class="field" id="seamField">
@@ -232,6 +244,10 @@
               <label class="toggle-item" title="基于解析抗锯齿面积覆盖率精修共享曲线">
                 <input id="cfg_analytic_polish" type="checkbox" checked />
                 <span>解析精修 <small>polish</small></span>
+              </label>
+              <label class="toggle-item" title="逐面从原图采样重算局部色彩，并将平滑面升级为渐变">
+                <input id="cfg_refine_face_colors" type="checkbox" checked />
+                <span>局部色修 <small>face refine</small></span>
               </label>
               <label class="toggle-item" title="输出填充色块路径">
                 <input id="cfg_create_fills" type="checkbox" checked />

@@ -1,5 +1,6 @@
 #include "icc_utils.h"
 #include <neroued/vectorizer/error.h>
+#include <neroued/vectorizer/logging.h>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <zlib.h>
@@ -270,20 +271,245 @@ cv::Mat ApplyProfile(const cv::Mat& decoded, const std::vector<uint8_t>& icc,
     return result;
 }
 #endif
+/// Minimal, zero-dependency GIF87a/GIF89a first-frame decoder (BGRA with transparency support).
+cv::Mat DecodeGifFirstFrame(const uint8_t* data, size_t size) {
+    if (size < 13) return {};
+    if (std::memcmp(data, "GIF87a", 6) != 0 && std::memcmp(data, "GIF89a", 6) != 0) return {};
+
+    auto rd16 = [&](size_t off) -> uint16_t {
+        return static_cast<uint16_t>(data[off]) | (static_cast<uint16_t>(data[off + 1]) << 8);
+    };
+
+    const int screen_w = rd16(6);
+    const int screen_h = rd16(8);
+    if (screen_w <= 0 || screen_h <= 0 ||
+        static_cast<int64_t>(screen_w) * screen_h > 64LL * 1024 * 1024)
+        return {};
+
+    const uint8_t g_packed = data[10];
+    const bool has_gct     = (g_packed & 0x80) != 0;
+    const int gct_size     = has_gct ? (1 << ((g_packed & 0x07) + 1)) : 0;
+    size_t pos             = 13;
+
+    std::vector<cv::Vec3b> gct;
+    if (has_gct) {
+        if (pos + static_cast<size_t>(gct_size) * 3 > size) return {};
+        gct.resize(static_cast<size_t>(gct_size));
+        for (int i = 0; i < gct_size; ++i) {
+            gct[static_cast<size_t>(i)] = {data[pos + 2], data[pos + 1], data[pos]}; // BGR
+            pos += 3;
+        }
+    }
+
+    bool has_trans  = false;
+    int trans_index = -1;
+
+    auto skip_subblocks = [&]() -> bool {
+        while (pos < size) {
+            const uint8_t len = data[pos++];
+            if (len == 0) return true;
+            if (pos + len > size) return false;
+            pos += len;
+        }
+        return false;
+    };
+
+    while (pos < size) {
+        const uint8_t intro = data[pos++];
+        if (intro == 0x3B) break; // Trailer
+        if (intro == 0x21) {      // Extension
+            if (pos >= size) return {};
+            const uint8_t label = data[pos++];
+            if (label == 0xF9 && pos + 5 <= size && data[pos] == 4) {
+                const uint8_t flags = data[pos + 1];
+                has_trans           = (flags & 0x01) != 0;
+                trans_index         = data[pos + 4];
+                pos += 5;
+                if (pos < size && data[pos] == 0) ++pos;
+            } else {
+                if (!skip_subblocks()) return {};
+            }
+            continue;
+        }
+        if (intro != 0x2C) continue; // Wait for Image Descriptor
+
+        if (pos + 9 > size) return {};
+        const int left         = rd16(pos);
+        const int top          = rd16(pos + 2);
+        const int iw           = rd16(pos + 4);
+        const int ih           = rd16(pos + 6);
+        const uint8_t i_packed = data[pos + 8];
+        pos += 9;
+
+        const bool has_lct    = (i_packed & 0x80) != 0;
+        const bool interlaced = (i_packed & 0x40) != 0;
+        const int lct_size    = has_lct ? (1 << ((i_packed & 0x07) + 1)) : 0;
+
+        std::vector<cv::Vec3b> lct;
+        if (has_lct) {
+            if (pos + static_cast<size_t>(lct_size) * 3 > size) return {};
+            lct.resize(static_cast<size_t>(lct_size));
+            for (int i = 0; i < lct_size; ++i) {
+                lct[static_cast<size_t>(i)] = {data[pos + 2], data[pos + 1], data[pos]};
+                pos += 3;
+            }
+        }
+        const auto& palette = has_lct ? lct : gct;
+        if (palette.empty() || iw <= 0 || ih <= 0) return {};
+
+        if (pos >= size) return {};
+        const int min_code_size = data[pos++];
+        if (min_code_size < 2 || min_code_size > 11) return {};
+
+        // Gather LZW sub-block stream
+        std::vector<uint8_t> stream;
+        while (pos < size) {
+            const uint8_t len = data[pos++];
+            if (len == 0) break;
+            if (pos + len > size) return {};
+            stream.insert(stream.end(), data + pos, data + pos + len);
+            pos += len;
+        }
+
+        // LZW decode
+        const int clear_code = 1 << min_code_size;
+        const int eoi_code   = clear_code + 1;
+        int code_size        = min_code_size + 1;
+        int next_code        = eoi_code + 1;
+
+        std::array<int, 4096> prefix{};
+        std::array<uint8_t, 4096> suffix{};
+        for (int i = 0; i < clear_code; ++i) {
+            prefix[i] = -1;
+            suffix[i] = static_cast<uint8_t>(i);
+        }
+
+        std::vector<uint8_t> indices;
+        indices.reserve(static_cast<size_t>(iw) * ih);
+        std::vector<uint8_t> stack;
+        stack.reserve(4096);
+
+        size_t bit_pos          = 0;
+        const size_t total_bits = stream.size() * 8;
+        auto read_code          = [&]() -> int {
+            if (bit_pos + static_cast<size_t>(code_size) > total_bits) return -1;
+            uint32_t val = 0;
+            for (int b = 0; b < code_size; ++b) {
+                const size_t bp = bit_pos + static_cast<size_t>(b);
+                val |= static_cast<uint32_t>((stream[bp >> 3] >> (bp & 7)) & 1u) << b;
+            }
+            bit_pos += static_cast<size_t>(code_size);
+            return static_cast<int>(val);
+        };
+
+        int prev_code       = -1;
+        uint8_t first_char  = 0;
+        const size_t max_px = static_cast<size_t>(iw) * ih;
+        while (indices.size() < max_px) {
+            const int code = read_code();
+            if (code < 0 || code == eoi_code) break;
+            if (code == clear_code) {
+                code_size = min_code_size + 1;
+                next_code = eoi_code + 1;
+                prev_code = -1;
+                continue;
+            }
+            int cur = code;
+            stack.clear();
+            if (cur >= next_code) {
+                if (prev_code < 0 || cur > next_code) break;
+                stack.push_back(first_char);
+                cur = prev_code;
+            }
+            while (cur >= clear_code && cur < 4096 && stack.size() < 4096) {
+                stack.push_back(suffix[cur]);
+                cur = prefix[cur];
+            }
+            if (cur < 0 || cur >= 4096) break;
+            first_char = suffix[cur];
+            stack.push_back(first_char);
+
+            for (size_t k = stack.size(); k-- > 0 && indices.size() < max_px;)
+                indices.push_back(stack[k]);
+
+            if (prev_code >= 0 && next_code < 4096) {
+                prefix[next_code] = prev_code;
+                suffix[next_code] = first_char;
+                ++next_code;
+                if (next_code == (1 << code_size) && code_size < 12) ++code_size;
+            }
+            prev_code = code;
+        }
+
+        // Blit decoded indices onto full logical screen
+        cv::Mat out(screen_h, screen_w, CV_8UC4, cv::Scalar(0, 0, 0, 0));
+        auto put_row = [&](int src_row, int dst_y) {
+            if (dst_y < 0 || dst_y >= screen_h) return;
+            auto* row = out.ptr<cv::Vec4b>(dst_y);
+            for (int x = 0; x < iw; ++x) {
+                const size_t si = static_cast<size_t>(src_row) * iw + x;
+                if (si >= indices.size()) return;
+                const int dx = left + x;
+                if (dx < 0 || dx >= screen_w) continue;
+                const int idx = indices[si];
+                if (has_trans && idx == trans_index) {
+                    row[dx] = {0, 0, 0, 0};
+                } else if (idx < static_cast<int>(palette.size())) {
+                    const auto& c = palette[static_cast<size_t>(idx)];
+                    row[dx]       = {c[0], c[1], c[2], 255};
+                }
+            }
+        };
+
+        if (!interlaced) {
+            for (int y = 0; y < ih; ++y) put_row(y, top + y);
+        } else {
+            constexpr std::array<int, 4> kStart{0, 4, 2, 1};
+            constexpr std::array<int, 4> kStep{8, 8, 4, 2};
+            int src_y = 0;
+            for (int pass = 0; pass < 4; ++pass) {
+                for (int y = kStart[pass]; y < ih && src_y < ih; y += kStep[pass], ++src_y)
+                    put_row(src_y, top + y);
+            }
+        }
+        return out;
+    }
+    return {};
+}
+
 } // namespace
 
 cv::Mat LoadImageIcc(const uint8_t* data, size_t size) {
     if (!data || size == 0) throw InputError("empty image buffer");
     if (size > static_cast<size_t>(std::numeric_limits<int>::max()))
         throw InputError("encoded image exceeds decoder size limit");
-    const auto metadata = ReadMetadata(data, size);
+
+    // Fast path for GIF87a/GIF89a (OpenCV imdecode does not ship GIF decoding on many platforms)
+    if (size >= 6 && (std::memcmp(data, "GIF87a", 6) == 0 || std::memcmp(data, "GIF89a", 6) == 0)) {
+        cv::Mat gif = DecodeGifFirstFrame(data, size);
+        if (gif.empty()) throw InputError("failed to decode GIF image buffer");
+        return gif;
+    }
+
+    Metadata metadata;
+    try {
+        metadata = ReadMetadata(data, size);
+    } catch (const InputError& e) {
+        spdlog::warn("ignoring malformed image ICC/EXIF metadata: {}", e.what());
+    }
+
     cv::Mat image =
         cv::imdecode(cv::Mat(1, static_cast<int>(size), CV_8UC1, const_cast<uint8_t*>(data)),
                      cv::IMREAD_UNCHANGED);
     if (image.empty()) throw InputError("failed to decode image buffer");
     if (!metadata.icc.empty()) {
 #ifdef NV_HAS_LCMS2
-        image = ApplyProfile(image, metadata.icc, data, size);
+        try {
+            image = ApplyProfile(image, metadata.icc, data, size);
+        } catch (const InputError& e) {
+            spdlog::warn("ignoring invalid/unsupported ICC profile (falling back to sRGB): {}",
+                         e.what());
+        }
 #else
         throw InputError("this image has an ICC profile; rebuild with lcms2 and libjpeg support");
 #endif

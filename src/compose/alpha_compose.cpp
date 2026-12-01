@@ -184,20 +184,25 @@ void ComposeAlphaLayer(const ImageData& img, SvgScene& scene, const VectorizerCo
     if (AlphaAlignedWithRgbRegions(img)) return;
 
     // 3. General spatially varying translucent alpha matte -> vectorize alpha channel cleanly
-    // into an SVG luminance <mask> using our V3 grayscale pipeline!
+    // into an SVG luminance <mask> using our V3 grayscale pipeline (16-bit preserves full
+    // precision)
     const int w = img.width, h = img.height;
-    cv::Mat alpha_gray(h, w, CV_32FC4);
+    cv::Mat alpha_gray(h, w, CV_16UC4);
     for (int y = 0; y < h; ++y) {
+        const auto* srow = img.rgba.ptr<cv::Vec4f>(y);
+        auto* drow       = alpha_gray.ptr<cv::Vec4w>(y);
         for (int x = 0; x < w; ++x) {
-            const float a = std::clamp(img.rgba.at<cv::Vec4f>(y, x)[3], 0.0f, 1.0f);
-            alpha_gray.at<cv::Vec4f>(y, x) = cv::Vec4f(a, a, a, 1.0f);
+            const float a  = std::clamp(srow[x][3], 0.0f, 1.0f);
+            const auto v16 = static_cast<uint16_t>(std::lround(a * 65535.0f));
+            drow[x]        = cv::Vec4w(v16, v16, v16, 65535);
         }
     }
 
     VectorizerConfig alpha_cfg  = config;
     alpha_cfg.mode              = TraceMode::Grayscale;
     alpha_cfg.method            = TraceMethod::Overlapping;
-    alpha_cfg.max_colors        = std::clamp(config.max_colors, 8, 24);
+    alpha_cfg.max_colors        = std::clamp(config.max_colors, 16, 24);
+    alpha_cfg.path_fidelity     = std::max(config.path_fidelity, 75.0);
     alpha_cfg.detect_gradients  = true;
     alpha_cfg.detect_shapes     = false;
     alpha_cfg.create_fills      = true;
@@ -211,10 +216,15 @@ void ComposeAlphaLayer(const ImageData& img, SvgScene& scene, const VectorizerCo
     GradientExtraction grads = ExtractGradients(alpha_img, alpha_cfg, /*grayscale=*/true);
     LabelField field         = QuantizeImage(alpha_img, alpha_cfg, &grads, TraceMode::Grayscale);
     SettleGradientEdges(alpha_img, grads, field, /*grayscale=*/true);
-    SettleCutEdgesAndBlends(alpha_img, field, alpha_cfg, TraceMode::Grayscale);
-    DenoiseRegions(alpha_img, field, std::max(4, config.noise_min_area), /*grayscale=*/true);
+    const int alpha_denoise =
+        (w * h > 256 * 256) ? std::min(4, std::max(0, config.noise_min_area)) : 0;
+    if (alpha_denoise > 1) {
+        DenoiseRegions(alpha_img, field, alpha_denoise, /*grayscale=*/true,
+                       /*contrast_aware=*/false);
+    }
 
     PlanarMap alpha_map = BuildCrackPlanarMap(alpha_img, field, alpha_cfg, TraceMode::Grayscale);
+    RefineFacePaints(alpha_img, alpha_map, alpha_cfg, TraceMode::Grayscale);
     AnalyzeAndRefineJunctions(alpha_img, alpha_map);
     FitPlanarCurves(alpha_img, alpha_map, BuildFitStyle(alpha_cfg));
 

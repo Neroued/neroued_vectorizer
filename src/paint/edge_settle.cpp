@@ -370,16 +370,143 @@ void SettleCutEdgesAndBlends(const ImageData& img, LabelField& field,
     const bool gray = (resolved_mode == TraceMode::Grayscale);
     SettleCutoutEdges(img, field, gray);
 
-    const bool use_wide = (gray && config.max_colors <= 16) ||
-                          (config.palette == PaletteMode::Limited && config.max_colors <= 16) ||
+    const bool use_wide = (gray && !img.is_continuous_tone && config.max_colors <= 16) ||
+                          (config.palette == PaletteMode::Limited && !img.is_continuous_tone &&
+                           config.max_colors <= 16) ||
                           (resolved_mode == TraceMode::FlatGraphic && field.paints.size() <= 16);
     if (use_wide)
         SettleBlendsWide(img, field, gray);
-    else
+    else if (!gray || !img.is_continuous_tone)
         SettleBlendsNarrow(img, field, gray);
 }
 
-void DenoiseRegions(const ImageData& img, LabelField& field, int min_area, bool grayscale) {
+void RegularizeLabelsSpatial(const ImageData& img, LabelField& field, TraceMode resolved_mode) {
+    if (resolved_mode == TraceMode::FlatGraphic || resolved_mode == TraceMode::BlackAndWhite ||
+        resolved_mode == TraceMode::LineArt)
+        return;
+    const int w    = field.width;
+    const int h    = field.height;
+    const size_t n = static_cast<size_t>(w) * h;
+    const int k    = static_cast<int>(field.paints.size());
+    if (w < 4 || h < 4 || k < 2 || field.labels.size() != n) return;
+
+    std::vector<Color3> paint_labs(k);
+    for (int i = 0; i < k; ++i) paint_labs[i] = SrgbToOkLab(field.paints[i].RepresentativeColor());
+
+    // Precompute OKLab of working image once for fast energy evaluation.
+    std::vector<Color3> px_lab(n);
+    ParallelChunks(static_cast<size_t>(h), std::max<size_t>(1, 32768 / std::max(w, 1)),
+                   [&](size_t y0, size_t y1) {
+                       for (int y = static_cast<int>(y0); y < static_cast<int>(y1); ++y) {
+                           const auto* row = img.work_rgba8.ptr<cv::Vec4b>(y);
+                           const size_t ro = static_cast<size_t>(y) * w;
+                           for (int x = 0; x < w; ++x) {
+                               px_lab[ro + x] = SrgbU8ToOkLab(row[x][0], row[x][1], row[x][2]);
+                           }
+                       }
+                   });
+
+    // Edge-aware 4-color Gauss-Seidel Potts-MRF relaxation.
+    // Only smoothes gentle, low-contrast interior quantization boundaries so crisp outlines,
+    // sharp corners, highlights, gradients, and rare salient colors remain untouched.
+    const double lambda      = (resolved_mode == TraceMode::Photo) ? 6.5 : 4.8;
+    constexpr double kMaxDE  = 12.0; // never switch across colors farther than 12 OKLab
+    constexpr double kEdgeTh = 10.0; // skip pixels sitting on sharp source edges
+    constexpr double kInv2S2 = 1.0 / (2.0 * 5.0 * 5.0);
+    const int iterations     = (resolved_mode == TraceMode::Photo) ? 3 : 2;
+
+    static constexpr std::array<std::tuple<int, int, double>, 8> kNbrs{{
+        {-1, 0, 1.0},
+        {1, 0, 1.0},
+        {0, -1, 1.0},
+        {0, 1, 1.0},
+        {-1, -1, 0.5},
+        {1, -1, 0.5},
+        {-1, 1, 0.5},
+        {1, 1, 0.5},
+    }};
+
+    for (int iter = 0; iter < iterations; ++iter) {
+        for (int phase = 0; phase < 4; ++phase) {
+            const int py = phase >> 1;
+            const int px = phase & 1;
+            ParallelChunks(
+                static_cast<size_t>((h - py + 1) / 2), std::max<size_t>(1, 16384 / std::max(w, 1)),
+                [&](size_t r0, size_t r1) {
+                    std::array<int, 9> cands{};
+                    for (size_t ri = r0; ri < r1; ++ri) {
+                        const int y = static_cast<int>(ri) * 2 + py;
+                        if (y < 1 || y >= h - 1) continue;
+                        const size_t ro = static_cast<size_t>(y) * w;
+                        for (int x = (px == 0 ? 2 : 1); x < w - 1; x += 2) {
+                            const size_t idx = ro + x;
+                            const int l0     = field.labels[idx];
+                            if (l0 < 0 || l0 >= k || field.is_gradient_label[l0] ||
+                                field.is_rare_label[l0])
+                                continue;
+
+                            // Gather unique neighbor labels; fast-skip homogeneous interiors.
+                            int nc        = 0;
+                            cands[nc++]   = l0;
+                            bool has_diff = false;
+                            for (const auto& [dx, dy, wt] : kNbrs) {
+                                (void)wt;
+                                const int nl =
+                                    field.labels[static_cast<size_t>(y + dy) * w + (x + dx)];
+                                if (nl == l0) continue;
+                                has_diff = true;
+                                if (nl < 0 || nl >= k || field.is_gradient_label[nl] ||
+                                    field.is_rare_label[nl])
+                                    continue;
+                                bool seen = false;
+                                for (int ci = 0; ci < nc; ++ci) {
+                                    if (cands[ci] == nl) {
+                                        seen = true;
+                                        break;
+                                    }
+                                }
+                                if (!seen && nc < 9) cands[nc++] = nl;
+                            }
+                            if (!has_diff || nc <= 1) continue;
+
+                            // Check local source gradient (4-connected) to protect crisp edges.
+                            const Color3& lab0 = px_lab[idx];
+                            double g2          = 0.0;
+                            g2                 = std::max(g2, OkLabDistSq(lab0, px_lab[idx - 1]));
+                            g2                 = std::max(g2, OkLabDistSq(lab0, px_lab[idx + 1]));
+                            g2                 = std::max(g2, OkLabDistSq(lab0, px_lab[idx - w]));
+                            g2                 = std::max(g2, OkLabDistSq(lab0, px_lab[idx + w]));
+                            if (g2 >= kEdgeTh * kEdgeTh) continue;
+
+                            const double beta = lambda * std::exp(-g2 * kInv2S2);
+                            const Color3& c0  = paint_labs[l0];
+
+                            int best_l    = l0;
+                            double best_e = std::numeric_limits<double>::infinity();
+                            for (int ci = 0; ci < nc; ++ci) {
+                                const int c = cands[ci];
+                                if (c != l0 && OkLabDist(paint_labs[c], c0) >= kMaxDE) continue;
+                                double e = OkLabDistSq(lab0, paint_labs[c]);
+                                for (const auto& [dx, dy, wt] : kNbrs) {
+                                    const int nl =
+                                        field.labels[static_cast<size_t>(y + dy) * w + (x + dx)];
+                                    if (nl != c) e += wt * beta;
+                                }
+                                if (e < best_e) {
+                                    best_e = e;
+                                    best_l = c;
+                                }
+                            }
+                            field.labels[idx] = best_l;
+                        }
+                    }
+                });
+        }
+    }
+}
+
+void DenoiseRegions(const ImageData& img, LabelField& field, int min_area, bool grayscale,
+                    bool contrast_aware) {
     const int w = field.width, h = field.height;
     const size_t n = static_cast<size_t>(w) * h;
     if (min_area <= 1 || w <= 0 || h <= 0 || field.labels.size() != n) return;
@@ -434,10 +561,15 @@ void DenoiseRegions(const ImageData& img, LabelField& field, int min_area, bool 
     std::vector<Color3> paint_labs(k);
     for (int i = 0; i < k; ++i) paint_labs[i] = SrgbToOkLab(field.paints[i].RepresentativeColor());
 
+    const int low_contrast_cap =
+        contrast_aware
+            ? std::max(min_area, std::min(static_cast<int>(std::lround(min_area * 3.5)), 160))
+            : min_area;
+
     using HeapEntry = std::pair<uint32_t, uint32_t>; // (area, region_id)
     std::priority_queue<HeapEntry, std::vector<HeapEntry>, std::greater<HeapEntry>> pq;
     for (uint32_t id = 0; id < static_cast<uint32_t>(size_of.size()); ++id) {
-        if (static_cast<int>(size_of[id]) < min_area) pq.emplace(size_of[id], id);
+        if (static_cast<int>(size_of[id]) < low_contrast_cap) pq.emplace(size_of[id], id);
     }
 
     std::vector<std::pair<uint32_t, int>> borders;
@@ -497,6 +629,28 @@ void DenoiseRegions(const ImageData& img, LabelField& field, int min_area, bool 
         }
         if (chosen_l < 0) continue;
 
+        // Contrast-weighted effective area threshold:
+        // Protect high-contrast micro-features (eye catchlights, text dots, fine accents)
+        // while aggressively absorbing low-contrast mottled quantization blotches.
+        if (contrast_aware && own_l >= 0 && own_l < k && chosen_l < k) {
+            const bool is_grad = field.is_gradient_label[own_l] != 0;
+            const double de    = OkLabDist(paint_labs[own_l], paint_labs[chosen_l]);
+            int eff_min_area   = min_area;
+            if (!is_grad) {
+                if (de >= 22.0) {
+                    eff_min_area = std::max(2, min_area / 3);
+                } else if (de < 12.0) {
+                    const double t = 1.0 - de / 12.0;
+                    eff_min_area =
+                        std::min(low_contrast_cap,
+                                 static_cast<int>(std::lround(min_area * (1.0 + 2.5 * t * t))));
+                }
+            }
+            if (static_cast<int>(area) >= eff_min_area) continue;
+        } else if (static_cast<int>(area) >= min_area) {
+            continue;
+        }
+
         // Thin-line protection: if longest-border color is perceptually far (>= 10 OKLab),
         // redirect to the neighboring color closest to the speck's actual source pixels.
         if ((area >= 2 || tie_count == 1) && own_l >= 0 && own_l < k && chosen_l < k &&
@@ -555,7 +709,8 @@ void DenoiseRegions(const ImageData& img, LabelField& field, int min_area, bool 
             const uint32_t other = entry.first;
             if (other != target && label_of[other] == chosen_l) absorb(other);
         }
-        if (static_cast<int>(size_of[target]) < min_area) pq.emplace(size_of[target], target);
+        if (static_cast<int>(size_of[target]) < low_contrast_cap)
+            pq.emplace(size_of[target], target);
     }
 
     for (size_t i = 0; i < n; ++i) {

@@ -11,7 +11,7 @@ VectorizerConfig VectorizerConfig::FromPreset(TracePreset preset) {
     switch (preset) {
     case TracePreset::Auto:
         c.mode             = TraceMode::Auto;
-        c.method           = TraceMethod::Abutting;
+        c.method           = TraceMethod::Auto;
         c.seam_strategy    = SeamStrategy::ClippedSeamStrokes;
         c.palette          = PaletteMode::Auto;
         c.color_detail     = 85.0;

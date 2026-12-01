@@ -14,14 +14,14 @@
 |---|---|
 | `include/neroued/vectorizer/` | 公共入口、V3 模式/拓扑/预设配置、结果与可选质量诊断 |
 | `src/config.cpp`、`src/vectorizer.cpp`、`src/pipeline.cpp` | 12 种预设映射、输入分发、多轨管线调度 |
-| `src/detail/types.h`、`color_space.h`、`thread_pool.h`、`svg_number.h` | 统一内部几何/拓扑/场景模型、OKLab/sRGB LUT、C++20 线程池 |
-| `src/detail/icc_utils.*` | JPEG/PNG ICC、EXIF 方向与 16 位加载 |
-| `src/preprocess/` | `deblock.cpp`（JPEG 8×8 去块）、`denoise_filter.cpp`（双边滤波/纯色掩码/纸面光照归一）、`normalize.cpp`（规范化与连续色调分类） |
-| `src/paint/` | `gradient_detect.cpp`（线性/椭圆径向渐变预提取）、`quantize.cpp`（OKLab-Otsu/Lloyd/稀有色/B&W）、`edge_settle.cpp`（混色归位与去噪）、`soft_unmix.cpp`（Track A 连续亚像素反混合） |
-| `src/topology/` | `planar_builder.cpp`（精确半边 DCEL 与包含树）、`subpixel_crack.cpp`（对称亚像素边缘定位与 B 样条等值面）、`junctions.cpp`（T 型交点物理遮挡投票与 2D 楔形精修） |
-| `src/geometry/` | `dp_bezier.cpp`（全局 DP 最优三次贝塞尔、模糊角恢复与局部非交叉恢复）、`primitives.cpp`（几何图元识别与生成）、`analytic_polish.cpp`（解析像素面积覆盖率 LM 精修）、`centerline.cpp`（Meijster EDT + Guo-Hall 中心线提取） |
-| `src/compose/` | `compose_util.h`、`abutting.cpp`（水密法 + 剪裁接缝描边 + 同色合并）、`overlapping.cpp`（覆盖叠层法 + 安全去孔 + T 交点排序 + 限幅法向微扩）、`alpha_compose.cpp`（独立渐变/复杂透明蒙版） |
-| `src/output/write_svg.cpp`、`src/eval/quality.cpp` | 标准 SVG 写出（原生图元、嵌套 `<g>`、渐变与 `<mask>`）、可选 LunaSVG 诊断 |
+| `src/detail/types.h`、`color_space.h`、`thread_pool.h`、`svg_number.h` | 统一内部几何/拓扑/场景模型、OKLab/sRGB LUT、常驻 C++20 线程池（支持 `max_threads`） |
+| `src/detail/icc_utils.*` | JPEG/PNG ICC、EXIF 方向、16 位加载与原生零依赖 GIF 解码 |
+| `src/preprocess/` | `deblock.cpp`（JPEG 8×8 去块）、`denoise_filter.cpp`（多尺度 À-Trous 保边滤波/JPEG 色度去振铃/纯色掩码/纸面光照归一）、`normalize.cpp`（规范化、像素画检测与 6 类图像分类器） |
+| `src/paint/` | `gradient_detect.cpp`（并行线性/椭圆径向渐变预提取）、`quantize.cpp`（色度加权 OKLab-Otsu/Lloyd/稀有色/B&W）、`edge_settle.cpp`（混色归位、Potts-MRF 空间正则化与对比度加权去噪）、`face_refine.cpp`（后拓扑 Per-Face 局部色彩与偏心径向/线性渐变升级）、`soft_unmix.cpp`（Track A 稀疏并行亚像素反混合） |
+| `src/topology/` | `planar_builder.cpp`（精确半边 DCEL 与包含树）、`subpixel_crack.cpp`（对称亚像素边缘定位、硬抠图平滑与 `float` B 样条等值面）、`junctions.cpp`（T 型交点物理遮挡投票与 2D 楔形精修） |
+| `src/geometry/` | `dp_bezier.cpp`（全局 DP 最优三次贝塞尔、自适应 `SmoothContour`、模糊角恢复与局部非交叉恢复）、`primitives.cpp`（几何图元识别与生成）、`analytic_polish.cpp`（AABB 剪枝 2×2 耦合张量解析面积精修）、`centerline.cpp`（Meijster EDT + Guo-Hall 中心线提取） |
+| `src/compose/` | `compose_util.h`、`abutting.cpp`（水密法 + 合并剪裁接缝描边 + 同色合并）、`overlapping.cpp`（覆盖叠层法 + 安全去孔 + T 交点干线延拓 + 限幅法向微扩）、`alpha_compose.cpp`（16 位独立渐变/复杂透明蒙版） |
+| `src/output/write_svg.cpp`、`src/eval/quality.cpp` | 紧凑标准 SVG 写出（`H/V/S`、自适应精度、原生图元、嵌套 `<g>`、偏心径向/线性渐变与 `<mask>`）、可选 LunaSVG 诊断 |
 | `python/`、`apps/`、`web/` | pybind11 Python 绑定与类型桩、CLI 工具 `raster_to_svg`、FastAPI 可视化调试面板 |
 | `tests/`、`python/tests/` | 几何、颜色、透明度、水密/叠层、图元、中心线、ICC/EXIF 与基准测试 |
 | `ci/`、`.github/workflows/`、`pyproject.toml` | 构建、跨平台检查与 wheel 发布 |

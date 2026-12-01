@@ -353,7 +353,8 @@ std::vector<GridRun> CompressGridRuns(const std::vector<cv::Point>& grid, bool c
 
 /// Position a single BoundaryChain given per-crack shifts & step infos.
 void PositionChainFromCracks(BoundaryChain& chain, const std::vector<double>& raw_shifts,
-                             const std::vector<StepInfo>& steps, bool allow_smooth_stairs) {
+                             const std::vector<StepInfo>& steps, bool allow_smooth_stairs,
+                             double pair_oklab_dist = 100.0, bool smooth_binary_cutout = false) {
     const int n_cracks = static_cast<int>(raw_shifts.size());
     if (n_cracks == 0) return;
 
@@ -365,8 +366,21 @@ void PositionChainFromCracks(BoundaryChain& chain, const std::vector<double>& ra
         return;
     }
 
-    const bool hard       = IsHardShifts(raw_shifts);
-    const bool is_contour = allow_smooth_stairs && IsLowContrastStretch(steps);
+    const bool hard = IsHardShifts(raw_shifts) && !smooth_binary_cutout;
+    bool is_contour = allow_smooth_stairs && !smooth_binary_cutout && IsLowContrastStretch(steps);
+    if (!is_contour && allow_smooth_stairs && !smooth_binary_cutout && pair_oklab_dist < 7.5) {
+        // Also classify quantized low-contrast tone contours as SmoothContour when adjacent
+        // faces differ by < 7.5 OKLab and source pixels don't show a crisp dark/light step.
+        double along_sum = 0.0;
+        int along_cnt    = 0;
+        for (const auto& s : steps) {
+            if (std::isfinite(s.along)) {
+                along_sum += s.along;
+                ++along_cnt;
+            }
+        }
+        if (along_cnt == 0 || along_sum / along_cnt < 18.0) is_contour = true;
+    }
     chain.edge_class =
         is_contour ? EdgeClass::SmoothContour : (hard ? EdgeClass::Hard : EdgeClass::CrispAA);
 
@@ -424,9 +438,15 @@ void PositionChainFromCracks(BoundaryChain& chain, const std::vector<double>& ra
         if (runs[i].len == 1 && turn_at(i) * turn_at(i + 1) < 0) is_step[i] = 1;
     }
 
-    // Longer staircase steps (1..kStairMax) in smooth gradient/photo areas
+    // Longer staircase steps (1..kStairMax) in smooth gradient/photo areas, or 1..4px staircases
+    // along hard binary alpha cutout silhouettes so jagged cutout masks become clean curves.
     std::vector<uint8_t> is_stair(nr, 0);
-    if (allow_smooth_stairs && nr >= 3) {
+    if (smooth_binary_cutout && nr >= 3) {
+        for (int i = 0; i < nr; ++i) {
+            if (runs[i].len >= 1 && runs[i].len <= 4 && turn_at(i) * turn_at(i + 1) < 0)
+                is_stair[i] = 1;
+        }
+    } else if (allow_smooth_stairs && nr >= 3) {
         std::vector<uint8_t> cand(nr, 0);
         for (int i = 0; i < nr; ++i) {
             if (runs[i].len >= 1 && runs[i].len <= kStairMax && turn_at(i) * turn_at(i + 1) < 0) {
@@ -568,7 +588,7 @@ void PositionChainFromCracks(BoundaryChain& chain, const std::vector<double>& ra
 
 struct BSplinePlane {
     int w = 0, h = 0;
-    std::vector<double> coef;
+    std::vector<float> coef;
 
     static void Prefilter1D(double* c, int n) {
         if (n < 2) return;
@@ -603,17 +623,26 @@ struct BSplinePlane {
         for (int k = n - 2; k >= 0; --k) c[k] = z * (c[k + 1] - c[k]);
     }
 
-    void Build(const std::vector<float>& plane, int width, int height) {
-        w = width;
-        h = height;
+    void BuildFromSoft(const SoftField& soft, int cls_idx) {
+        w = soft.width;
+        h = soft.height;
         coef.resize(static_cast<size_t>(w) * h);
-        for (size_t i = 0; i < coef.size(); ++i) coef[i] = static_cast<double>(plane[i]);
-        for (int y = 0; y < h; ++y) Prefilter1D(coef.data() + static_cast<size_t>(y) * w, w);
-        std::vector<double> col(h);
+        std::vector<double> buf(static_cast<size_t>(std::max(w, h)));
+        for (int y = 0; y < h; ++y) {
+            const size_t ro = static_cast<size_t>(y) * w;
+            for (int x = 0; x < w; ++x) buf[static_cast<size_t>(x)] = soft.Weight(cls_idx, ro + x);
+            Prefilter1D(buf.data(), w);
+            for (int x = 0; x < w; ++x)
+                coef[ro + x] = static_cast<float>(buf[static_cast<size_t>(x)]);
+        }
         for (int x = 0; x < w; ++x) {
-            for (int y = 0; y < h; ++y) col[y] = coef[static_cast<size_t>(y) * w + x];
-            Prefilter1D(col.data(), h);
-            for (int y = 0; y < h; ++y) coef[static_cast<size_t>(y) * w + x] = col[y];
+            for (int y = 0; y < h; ++y)
+                buf[static_cast<size_t>(y)] =
+                    static_cast<double>(coef[static_cast<size_t>(y) * w + x]);
+            Prefilter1D(buf.data(), h);
+            for (int y = 0; y < h; ++y)
+                coef[static_cast<size_t>(y) * w + x] =
+                    static_cast<float>(buf[static_cast<size_t>(y)]);
         }
     }
 
@@ -645,10 +674,11 @@ struct BSplinePlane {
 
         double val = 0.0;
         for (int j = 0; j < 4; ++j) {
-            const int yy    = Mirror(iy0 - 1 + j, h);
-            double row_v    = 0.0;
-            const double* r = coef.data() + static_cast<size_t>(yy) * w;
-            for (int i = 0; i < 4; ++i) row_v += wx[i] * r[Mirror(ix0 - 1 + i, w)];
+            const int yy   = Mirror(iy0 - 1 + j, h);
+            double row_v   = 0.0;
+            const float* r = coef.data() + static_cast<size_t>(yy) * w;
+            for (int i = 0; i < 4; ++i)
+                row_v += wx[i] * static_cast<double>(r[Mirror(ix0 - 1 + i, w)]);
             val += wy[j] * row_v;
         }
         return std::clamp(val, 0.0, 1.0);
@@ -661,7 +691,13 @@ void PositionCrackChains(const ImageData& img, const LabelField& field, PlanarMa
                          const VectorizerConfig& config, TraceMode resolved_mode) {
     const int w = map.width, h = map.height;
     const bool allow_smooth_stairs =
-        (resolved_mode != TraceMode::BlackAndWhite && resolved_mode != TraceMode::LineArt);
+        (resolved_mode != TraceMode::BlackAndWhite && resolved_mode != TraceMode::LineArt &&
+         img.pixel_block_size < 3);
+
+    std::vector<Color3> face_labs(map.faces.size());
+    for (size_t fi = 0; fi < map.faces.size(); ++fi) {
+        face_labs[fi] = SrgbToOkLab(map.faces[fi].paint.RepresentativeColor());
+    }
 
     // 1. Compute subpixel shifts & step descriptors per chain (parallel across chains!)
     ParallelFor(map.chains.size(), [&](size_t ci) {
@@ -673,6 +709,26 @@ void PositionCrackChains(const ImageData& img, const LabelField& field, PlanarMa
                                     std::vector<StepInfo>(n_cracks, kEdgeStep), false);
             return;
         }
+
+        double pair_de     = 100.0;
+        bool touches_trans = false;
+        const bool r_valid =
+            (chain.right_face >= 0 && chain.right_face < static_cast<int>(map.faces.size()));
+        const bool l_valid =
+            (chain.left_face >= 0 && chain.left_face < static_cast<int>(map.faces.size()));
+        if (r_valid && l_valid) {
+            const auto& rf = map.faces[static_cast<size_t>(chain.right_face)];
+            const auto& lf = map.faces[static_cast<size_t>(chain.left_face)];
+            if (rf.is_transparent != lf.is_transparent) {
+                touches_trans = true;
+            } else if (!rf.is_transparent && !lf.is_transparent) {
+                pair_de = OkLabDist(face_labs[static_cast<size_t>(chain.right_face)],
+                                    face_labs[static_cast<size_t>(chain.left_face)]);
+            }
+        }
+        const bool smooth_cutout =
+            img.has_binary_cutout && touches_trans && img.pixel_block_size < 3 &&
+            (resolved_mode != TraceMode::BlackAndWhite && resolved_mode != TraceMode::LineArt);
 
         std::vector<double> shifts(n_cracks, 0.0);
         std::vector<StepInfo> steps(n_cracks, kEdgeStep);
@@ -712,7 +768,12 @@ void PositionCrackChains(const ImageData& img, const LabelField& field, PlanarMa
             steps[k]  = CrackStep(img, field, crack, resolved_mode);
         }
 
-        PositionChainFromCracks(chain, shifts, steps, allow_smooth_stairs);
+        const bool use_smooth =
+            allow_smooth_stairs &&
+            (resolved_mode == TraceMode::Illustration || resolved_mode == TraceMode::Photo ||
+             (resolved_mode == TraceMode::Grayscale && img.is_continuous_tone));
+        PositionChainFromCracks(chain, shifts, steps, allow_smooth_stairs,
+                                use_smooth ? pair_de : 100.0, smooth_cutout);
     });
 
     // 2. Initial junction subpixel shift (average of incident horizontal/vertical crack shifts)
@@ -746,12 +807,12 @@ void PositionCrackChains(const ImageData& img, const LabelField& field, PlanarMa
 }
 
 void PositionSoftChains(const ImageData&, const SoftField& soft, PlanarMap& map) {
-    const int w = soft.width, h = soft.height;
     const int k = soft.num_classes;
 
-    // Build cubic B-spline evaluators for each class coverage plane
+    // Build cubic B-spline evaluators for each class coverage plane (compact float storage)
     std::vector<BSplinePlane> planes(k);
-    ParallelFor(static_cast<size_t>(k), [&](size_t c) { planes[c].Build(soft.weights[c], w, h); });
+    ParallelFor(static_cast<size_t>(k),
+                [&](size_t c) { planes[c].BuildFromSoft(soft, static_cast<int>(c)); });
 
     auto class_of_face = [&](int fid) -> int {
         if (fid < 0) return -1;

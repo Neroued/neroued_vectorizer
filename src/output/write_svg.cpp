@@ -39,7 +39,8 @@ std::string FormatGradientDef(const Paint& paint, const std::string& id) {
     text += " id=\"" + id + "\" gradientUnits=\"userSpaceOnUse\" color-interpolation=\"sRGB\"";
     if (radial) {
         const double deg = paint.angle * 180.0 / std::numbers::pi;
-        text += " cx=\"0\" cy=\"0\" r=\"1\" fx=\"0\" fy=\"0\" gradientTransform=\"translate(" +
+        text += " cx=\"0\" cy=\"0\" r=\"1\" fx=\"" + SvgNumber(paint.focal.x, 4) + "\" fy=\"" +
+                SvgNumber(paint.focal.y, 4) + "\" gradientTransform=\"translate(" +
                 SvgNumber(paint.origin.x, 4) + " " + SvgNumber(paint.origin.y, 4) + ")";
         if (std::abs(deg) > 1e-4) text += " rotate(" + SvgNumber(deg, 4) + ")";
         text += " scale(" + SvgNumber(std::max(paint.radii.x, 1e-4), 4) + " " +
@@ -62,26 +63,68 @@ std::string FormatGradientDef(const Paint& paint, const std::string& id) {
     return text;
 }
 
-std::string FormatPathData(const std::vector<std::vector<Cubic>>& subpaths, bool close_paths) {
+inline double RoundCoord(double v, int prec) {
+    double scale = 1.0;
+    for (int i = 0; i < prec; ++i) scale *= 10.0;
+    const double r = std::round(v * scale) / scale;
+    return std::abs(r) < 1e-12 ? 0.0 : r;
+}
+
+std::string FormatPathData(const std::vector<std::vector<Cubic>>& subpaths, bool force_close,
+                           int prec = 3) {
     std::string d;
+    double eps_hv = 0.5;
+    for (int i = 0; i < prec; ++i) eps_hv *= 0.1;
+
     for (const auto& sp : subpaths) {
         if (sp.empty()) continue;
         if (!d.empty()) d += ' ';
-        const Point start = sp.front().p0;
-        d += "M" + SvgNumber(start.x, 3) + " " + SvgNumber(start.y, 3);
+        const Point start     = sp.front().p0;
+        const bool close_this = force_close || Dist(sp.front().p0, sp.back().p3) < 1e-3;
+        Point cur{RoundCoord(start.x, prec), RoundCoord(start.y, prec)};
+        d += "M" + SvgNumber(cur.x, prec) + " " + SvgNumber(cur.y, prec);
+
+        bool prev_cubic = false;
+        Point prev_c2{};
         const size_t n = sp.size();
         for (size_t i = 0; i < n; ++i) {
             const Cubic& c = sp[i];
+            const Point p3{RoundCoord(c.p3.x, prec), RoundCoord(c.p3.y, prec)};
             if (c.is_line) {
-                if (close_paths && i + 1 == n && Dist(c.p3, start) < 1e-3) continue;
-                d += "L" + SvgNumber(c.p3.x, 3) + " " + SvgNumber(c.p3.y, 3);
+                if (close_this && i + 1 == n && Dist(c.p3, start) < 1e-3) continue;
+                const bool same_x = std::abs(p3.x - cur.x) <= eps_hv;
+                const bool same_y = std::abs(p3.y - cur.y) <= eps_hv;
+                if (same_x && same_y) {
+                    prev_cubic = false;
+                    continue;
+                }
+                if (same_y) {
+                    d += "H" + SvgNumber(p3.x, prec);
+                } else if (same_x) {
+                    d += "V" + SvgNumber(p3.y, prec);
+                } else {
+                    d += "L" + SvgNumber(p3.x, prec) + " " + SvgNumber(p3.y, prec);
+                }
+                cur        = p3;
+                prev_cubic = false;
             } else {
-                d += "C" + SvgNumber(c.p1.x, 3) + " " + SvgNumber(c.p1.y, 3) + " " +
-                     SvgNumber(c.p2.x, 3) + " " + SvgNumber(c.p2.y, 3) + " " +
-                     SvgNumber(c.p3.x, 3) + " " + SvgNumber(c.p3.y, 3);
+                const Point p1{RoundCoord(c.p1.x, prec), RoundCoord(c.p1.y, prec)};
+                const Point p2{RoundCoord(c.p2.x, prec), RoundCoord(c.p2.y, prec)};
+                const Point refl{2.0 * cur.x - prev_c2.x, 2.0 * cur.y - prev_c2.y};
+                if (prev_cubic && Dist(p1, refl) <= std::max(0.015, 2.0 * eps_hv)) {
+                    d += "S" + SvgNumber(p2.x, prec) + " " + SvgNumber(p2.y, prec) + " " +
+                         SvgNumber(p3.x, prec) + " " + SvgNumber(p3.y, prec);
+                } else {
+                    d += "C" + SvgNumber(p1.x, prec) + " " + SvgNumber(p1.y, prec) + " " +
+                         SvgNumber(p2.x, prec) + " " + SvgNumber(p2.y, prec) + " " +
+                         SvgNumber(p3.x, prec) + " " + SvgNumber(p3.y, prec);
+                }
+                cur        = p3;
+                prev_c2    = p2;
+                prev_cubic = true;
             }
         }
-        if (close_paths) d += 'Z';
+        if (close_this) d += 'Z';
     }
     return d;
 }
@@ -96,6 +139,9 @@ std::string WriteSvg(const SvgScene& scene) {
                       "\" overflow=\"hidden\" color-interpolation=\"sRGB\" fill-rule=\"nonzero\" "
                       "stroke=\"none\">\n";
     if (scene.empty) return svg + "</svg>\n";
+
+    const int max_dim    = std::max(scene.width, scene.height);
+    const int coord_prec = (max_dim <= 256) ? 3 : ((max_dim <= 1600) ? 2 : 1);
 
     std::map<std::string, std::string> grad_ids;
     std::string defs;
@@ -122,13 +168,11 @@ std::string WriteSvg(const SvgScene& scene) {
         const double eff_op    = std::clamp(p_op * sh.opacity, 0.0, 1.0);
 
         if (sh.is_stroke) {
-            const bool closed = !sh.subpaths.empty() && !sh.subpaths[0].empty() &&
-                                Dist(sh.subpaths[0].front().p0, sh.subpaths[0].back().p3) < 1e-3;
             std::string s = indent + "<path fill=\"none\" stroke=\"" + pstr + "\"";
             if (eff_op < 0.9999) s += " stroke-opacity=\"" + SvgNumber(eff_op, 6) + "\"";
             s += " stroke-width=\"" + SvgNumber(sh.stroke_width, 3) + "\" stroke-linecap=\"" +
                  (sh.square_caps ? "square" : "round") + "\" stroke-linejoin=\"round\" d=\"" +
-                 FormatPathData(sh.subpaths, closed) + "\"/>\n";
+                 FormatPathData(sh.subpaths, false, coord_prec) + "\"/>\n";
             return s;
         }
 
@@ -170,7 +214,7 @@ std::string WriteSvg(const SvgScene& scene) {
 
         std::string s = indent + "<path fill=\"" + pstr + "\"";
         if (eff_op < 0.9999) s += " fill-opacity=\"" + SvgNumber(eff_op, 6) + "\"";
-        s += " d=\"" + FormatPathData(sh.subpaths, true) + "\"/>\n";
+        s += " d=\"" + FormatPathData(sh.subpaths, true, coord_prec) + "\"/>\n";
         return s;
     };
 
@@ -181,19 +225,25 @@ std::string WriteSvg(const SvgScene& scene) {
         const std::string bg_fill = paint_ref(scene.background_paint, bg_op);
         body += "<rect width=\"" + std::to_string(scene.width) + "\" height=\"" +
                 std::to_string(scene.height) + "\" fill=\"" + bg_fill + "\"";
-        if (bg_op < 0.999) body += " fill-opacity=\"" + SvgNumber(bg_op, 4) + "\"";
+        if (bg_op < 0.9999) body += " fill-opacity=\"" + SvgNumber(bg_op, 6) + "\"";
         body += "/>\n";
     }
 
     if (!scene.seam_strokes.empty()) {
+        std::string g_open = "<g fill=\"none\" stroke-width=\"1.25\" stroke-linecap=\"round\" "
+                             "stroke-linejoin=\"round\"";
         if (!scene.opaque_clip.empty()) {
-            defs += "<clipPath id=\"opaque\"><path d=\"" + FormatPathData(scene.opaque_clip, true) +
-                    "\"/></clipPath>\n";
-            body += "<g clip-path=\"url(#opaque)\">\n";
-        } else {
-            body += "<g>\n";
+            defs += "<clipPath id=\"opaque\"><path d=\"" +
+                    FormatPathData(scene.opaque_clip, true, coord_prec) + "\"/></clipPath>\n";
+            g_open += " clip-path=\"url(#opaque)\"";
         }
-        for (const auto& st : scene.seam_strokes) body += emit_shape(st, "  ");
+        body += g_open + ">\n";
+        for (const auto& st : scene.seam_strokes) {
+            double p_op            = 1.0;
+            const std::string pstr = paint_ref(st.paint, p_op);
+            body += "  <path stroke=\"" + pstr + "\" d=\"" +
+                    FormatPathData(st.subpaths, false, coord_prec) + "\"/>\n";
+        }
         body += "</g>\n";
     }
 

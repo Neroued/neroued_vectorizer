@@ -20,6 +20,8 @@ enum class TraceMode {
 
 /// Composition topology for adjacent color regions.
 enum class TraceMethod {
+    Auto,        ///< Automatically selects Overlapping for flat/illustration/photo and Abutting for
+                 ///< B&W/line-art.
     Abutting,    ///< Watertight planar partition: adjacent shapes share exact Bézier boundaries.
     Overlapping, ///< Layered stacking: outer shapes fill enclosed holes solid; siblings overlap
                  ///< cleanly.
@@ -62,7 +64,7 @@ enum class TracePreset {
 struct VectorizerConfig {
     // ── Mode & Topology ──────────────────────────────────────────────────────
     TraceMode mode             = TraceMode::Auto;
-    TraceMethod method         = TraceMethod::Abutting;
+    TraceMethod method         = TraceMethod::Auto;
     SeamStrategy seam_strategy = SeamStrategy::ClippedSeamStrokes;
 
     // ── Color & Tone ─────────────────────────────────────────────────────────
@@ -90,6 +92,11 @@ struct VectorizerConfig {
     bool ignore_background  = false; ///< Omit background regions touching the image border.
     bool auto_grouping = true; ///< Emit nested <g> groups reflecting visual containment hierarchy.
     bool analytic_polish = true; ///< Refine shared Bézier curves against analytical pixel coverage.
+    bool refine_face_colors =
+        true; ///< Post-topology per-face local color polish and face-level smooth gradient upgrade.
+    int max_working_dim = 0;  ///< Working long-edge cap: 0 = auto (1280 photo/art, 2048 logo), >0 =
+                              ///< explicit, <0 = off.
+    int max_threads      = 0; ///< Worker thread limit: 0 = auto hardware concurrency.
     bool compute_quality = false;   ///< Render final SVG via LunaSVG to populate QualityMetrics.
     int max_anchors      = 2000000; ///< Memory/complexity safety guard on total Bézier anchors.
 

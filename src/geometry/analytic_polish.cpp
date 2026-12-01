@@ -66,17 +66,63 @@ struct ClosestHit {
     double dist_sq = 1e18;
 };
 
-/// Fast closest-point projection of `p` onto a chain of cubics (using coarse LUT + 2 Newton steps).
-ClosestHit FindClosestOnChain(const std::vector<Cubic>& curves,
-                              const std::vector<std::array<Point, 5>>& lut, Point p) {
+struct SegAccel {
+    std::array<Point, 5> lut{};
+    double min_x = 0.0, max_x = 0.0, min_y = 0.0, max_y = 0.0;
+};
+
+struct SymMat2 {
+    double xx = 0.0, xy = 0.0, yy = 0.0;
+
+    void AddOuter(Vec2 n, double w) {
+        xx += w * n.x * n.x;
+        xy += w * n.x * n.y;
+        yy += w * n.y * n.y;
+    }
+
+    void AddIso(double w) {
+        xx += w;
+        yy += w;
+    }
+
+    SymMat2& operator+=(const SymMat2& o) {
+        xx += o.xx;
+        xy += o.xy;
+        yy += o.yy;
+        return *this;
+    }
+
+    /// Solve (M + damp * I) * x = -g in closed form.
+    Vec2 SolveNeg(Vec2 g, double damp) const {
+        const double a   = xx + damp;
+        const double b   = xy;
+        const double c   = yy + damp;
+        const double det = a * c - b * b;
+        if (det <= 1e-12) return {0.0, 0.0};
+        const double inv = 1.0 / det;
+        return {-(c * g.x - b * g.y) * inv, -(-b * g.x + a * g.y) * inv};
+    }
+};
+
+/// Fast closest-point projection of `p` onto a chain of cubics (per-segment AABB cull + LUT +
+/// Newton).
+ClosestHit FindClosestOnChain(const std::vector<Cubic>& curves, const std::vector<SegAccel>& accel,
+                              Point p) {
     ClosestHit best;
     const int nseg = static_cast<int>(curves.size());
     for (int s = 0; s < nseg; ++s) {
-        // Quick AABB cull via 5 LUT samples
+        const auto& ac = accel[static_cast<size_t>(s)];
+        const double dx_box =
+            (p.x < ac.min_x) ? (ac.min_x - p.x) : ((p.x > ac.max_x) ? (p.x - ac.max_x) : 0.0);
+        const double dy_box =
+            (p.y < ac.min_y) ? (ac.min_y - p.y) : ((p.y > ac.max_y) ? (p.y - ac.max_y) : 0.0);
+        const double box_d2 = dx_box * dx_box + dy_box * dy_box;
+        if (box_d2 > 2.25 || box_d2 >= best.dist_sq) continue;
+
         double best_d2 = 1e18;
         int best_k     = 0;
         for (int k = 0; k < 5; ++k) {
-            const double d2 = NormSq(lut[static_cast<size_t>(s)][static_cast<size_t>(k)] - p);
+            const double d2 = NormSq(ac.lut[static_cast<size_t>(k)] - p);
             if (d2 < best_d2) {
                 best_d2 = d2;
                 best_k  = k;
@@ -105,9 +151,7 @@ ClosestHit FindClosestOnChain(const std::vector<Cubic>& curves,
         if (d2 < best.dist_sq) {
             Vec2 tan = c.Deriv(t);
             if (NormSq(tan) < 1e-12) tan = c.p3 - c.p0;
-            tan = UnitVec(tan);
-            // Walking forward along chain in y-down screen coords: right_face is on the RIGHT =
-            // (-tan.y, tan.x)
+            tan          = UnitVec(tan);
             best.seg_idx = s;
             best.t       = t;
             best.q       = q;
@@ -118,16 +162,21 @@ ClosestHit FindClosestOnChain(const std::vector<Cubic>& curves,
     return best;
 }
 
-std::vector<std::array<Point, 5>> BuildChainLut(const std::vector<Cubic>& curves) {
-    std::vector<std::array<Point, 5>> lut(curves.size());
+std::vector<SegAccel> BuildChainAccel(const std::vector<Cubic>& curves) {
+    std::vector<SegAccel> acc(curves.size());
     for (size_t s = 0; s < curves.size(); ++s) {
-        lut[s][0] = curves[s].p0;
-        lut[s][1] = curves[s].At(0.25);
-        lut[s][2] = curves[s].At(0.50);
-        lut[s][3] = curves[s].At(0.75);
-        lut[s][4] = curves[s].p3;
+        const auto& c = curves[s];
+        acc[s].lut[0] = c.p0;
+        acc[s].lut[1] = c.At(0.25);
+        acc[s].lut[2] = c.At(0.50);
+        acc[s].lut[3] = c.At(0.75);
+        acc[s].lut[4] = c.p3;
+        acc[s].min_x  = std::min({c.p0.x, c.p1.x, c.p2.x, c.p3.x});
+        acc[s].max_x  = std::max({c.p0.x, c.p1.x, c.p2.x, c.p3.x});
+        acc[s].min_y  = std::min({c.p0.y, c.p1.y, c.p2.y, c.p3.y});
+        acc[s].max_y  = std::max({c.p0.y, c.p1.y, c.p2.y, c.p3.y});
     }
-    return lut;
+    return acc;
 }
 
 bool HasSelfIntersectionQuick(const std::vector<Cubic>& curves, bool closed) {
@@ -232,20 +281,19 @@ void PolishSingleChain(const ImageData& img, const PlanarMap& map, BoundaryChain
     const std::vector<Cubic> orig_curves = chain.curves;
     const double orig_area               = chain.closed ? SignedLoopArea(orig_curves) : 0.0;
 
-    // Build per-control-point accumulator for gradient descent / diagonal Levenberg-Marquardt:
-    // Variables per segment s: grad_p0, grad_p1, grad_p2, grad_p3 (and diagonal Gauss-Newton
-    // curvature H)
+    // Build per-control-point accumulator for coupled 2x2 tensor Gauss-Newton LM:
+    // Each control point tracks full 2x2 symmetric curvature H = sum h_q * b_k^2 * (n n^T).
     auto eval_loss_and_grad = [&](const std::vector<Cubic>& cur,
                                   std::vector<std::array<Vec2, 4>>& grad,
-                                  std::vector<std::array<double, 4>>& hess) -> double {
-        const auto lut = BuildChainLut(cur);
+                                  std::vector<std::array<SymMat2, 4>>& hess) -> double {
+        const auto acc = BuildChainAccel(cur);
         grad.assign(cur.size(), {Vec2(0, 0), Vec2(0, 0), Vec2(0, 0), Vec2(0, 0)});
-        hess.assign(cur.size(), {0.0, 0.0, 0.0, 0.0});
+        hess.assign(cur.size(), {});
 
         double total_loss = 0.0;
         for (const auto& bp : band) {
             const Point pc(bp.x + 0.5, bp.y + 0.5);
-            const ClosestHit hit = FindClosestOnChain(cur, lut, pc);
+            const ClosestHit hit = FindClosestOnChain(cur, acc, pc);
             if (hit.seg_idx < 0 || hit.dist_sq > 2.25) continue;
 
             double cov = 0.0, dcov_ds = 0.0;
@@ -253,12 +301,9 @@ void PolishSingleChain(const ImageData& img, const PlanarMap& map, BoundaryChain
 
             const Premul4 pred = bp.col_l + bp.dcol * cov;
             const Premul4 res  = pred - bp.obs;
-            // Squared error in premultiplied RGBA (+ extra weight on alpha)
             total_loss += res.dot(res) + 0.5 * res[3] * res[3];
 
             if (dcov_ds <= 1e-9) continue;
-            // dL/dcov = 2 * (res · dcol + 0.5 * res[3] * dcol[3])
-            // dcov/dq = -dcov_ds * n_in
             const double dL_dcov   = res.dot(bp.dcol) + 0.5 * res[3] * bp.dcol[3];
             const double d2L_dcov2 = bp.dcol.dot(bp.dcol) + 0.5 * bp.dcol[3] * bp.dcol[3];
             const Vec2 g_q         = hit.n_in * (-dL_dcov * dcov_ds);
@@ -274,11 +319,11 @@ void PolishSingleChain(const ImageData& img, const PlanarMap& map, BoundaryChain
             }
             for (int k = 0; k < 4; ++k) {
                 grad[static_cast<size_t>(hit.seg_idx)][k] += g_q * b[k];
-                hess[static_cast<size_t>(hit.seg_idx)][k] += h_q * b[k] * b[k];
+                hess[static_cast<size_t>(hit.seg_idx)][k].AddOuter(hit.n_in, h_q * b[k] * b[k]);
             }
         }
 
-        // Add mild anchor-displacement prior so flat/noisy regions stay rock steady
+        // Mild anchor-displacement prior keeps flat/noisy regions rock steady
         const double prior_w = 0.06 * contrast * contrast;
         for (int s = 0; s < nseg; ++s) {
             const std::array<Point, 4> cp{cur[s].p0, cur[s].p1, cur[s].p2, cur[s].p3};
@@ -289,7 +334,7 @@ void PolishSingleChain(const ImageData& img, const PlanarMap& map, BoundaryChain
                 const Vec2 d = cp[k] - op[k];
                 total_loss += prior_w * NormSq(d);
                 grad[s][k] += d * prior_w;
-                hess[s][k] += prior_w;
+                hess[s][k].AddIso(prior_w);
             }
         }
         return total_loss;
@@ -297,14 +342,14 @@ void PolishSingleChain(const ImageData& img, const PlanarMap& map, BoundaryChain
 
     std::vector<Cubic> best_curves = chain.curves;
     std::vector<std::array<Vec2, 4>> grad;
-    std::vector<std::array<double, 4>> hess;
+    std::vector<std::array<SymMat2, 4>> hess;
     double best_loss = eval_loss_and_grad(best_curves, grad, hess);
     double damping   = 0.35 * contrast * contrast + 0.02;
 
-    for (int iter = 0; iter < 5; ++iter) {
-        // Aggregate anchor gradients across incident segments (preserving C0 continuity)
+    for (int iter = 0; iter < 4; ++iter) {
+        // Aggregate coupled 2x2 anchor gradients & Hessians across incident segments
         std::vector<Vec2> anchor_g(static_cast<size_t>(n_anchors), {0.0, 0.0});
-        std::vector<double> anchor_h(static_cast<size_t>(n_anchors), 0.0);
+        std::vector<SymMat2> anchor_h(static_cast<size_t>(n_anchors));
         for (int s = 0; s < nseg; ++s) {
             const int a0 = s;
             const int a1 = chain.closed ? ((s + 1) % nseg) : (s + 1);
@@ -312,19 +357,27 @@ void PolishSingleChain(const ImageData& img, const PlanarMap& map, BoundaryChain
             anchor_h[a0] += hess[s][0];
             anchor_g[a1] += grad[s][3];
             anchor_h[a1] += hess[s][3];
+            if (!best_curves[s].is_line) {
+                anchor_g[a0] += grad[s][1] * 0.5;
+                anchor_h[a0].xx += hess[s][1].xx * 0.25;
+                anchor_h[a0].xy += hess[s][1].xy * 0.25;
+                anchor_h[a0].yy += hess[s][1].yy * 0.25;
+                anchor_g[a1] += grad[s][2] * 0.5;
+                anchor_h[a1].xx += hess[s][2].xx * 0.25;
+                anchor_h[a1].xy += hess[s][2].xy * 0.25;
+                anchor_h[a1].yy += hess[s][2].yy * 0.25;
+            }
         }
 
         auto make_trial = [&](double step_scale) -> std::vector<Cubic> {
             std::vector<Cubic> trial = best_curves;
-            // 1. Update free anchors (pin open endpoints to junctions!)
+            // 1. Update free anchors via closed-form 2x2 Gauss-Newton step
             std::vector<Vec2> anchor_dx(static_cast<size_t>(n_anchors), {0.0, 0.0});
             for (int a = 0; a < n_anchors; ++a) {
                 if (!chain.closed && (a == 0 || a == n_anchors - 1)) continue;
-                const double denom = anchor_h[a] + damping;
-                if (denom <= 1e-9) continue;
-                Vec2 step        = -anchor_g[a] * (step_scale / denom);
+                Vec2 step        = anchor_h[a].SolveNeg(anchor_g[a], damping) * step_scale;
                 const double len = Norm(step);
-                if (len > 0.25) step *= (0.25 / len);
+                if (len > 0.28) step *= (0.28 / len);
                 anchor_dx[a] = step;
             }
 
@@ -338,13 +391,10 @@ void PolishSingleChain(const ImageData& img, const PlanarMap& map, BoundaryChain
                 } else {
                     trial[s].p1 += anchor_dx[a0];
                     trial[s].p2 += anchor_dx[a1];
-                    // Independent handle refinement
                     for (int k : {1, 2}) {
-                        const double denom = hess[s][k] + damping * 1.5;
-                        if (denom <= 1e-9) continue;
-                        Vec2 step        = -grad[s][k] * (step_scale / denom);
+                        Vec2 step = hess[s][k].SolveNeg(grad[s][k], damping * 1.5) * step_scale;
                         const double len = Norm(step);
-                        if (len > 0.25) step *= (0.25 / len);
+                        if (len > 0.28) step *= (0.28 / len);
                         if (k == 1)
                             trial[s].p1 += step;
                         else
@@ -402,7 +452,7 @@ void PolishSingleChain(const ImageData& img, const PlanarMap& map, BoundaryChain
                 if (ta * orig_area <= 0.0 || std::abs(ta) < 0.7 * std::abs(orig_area)) continue;
             }
             std::vector<std::array<Vec2, 4>> tg;
-            std::vector<std::array<double, 4>> th;
+            std::vector<std::array<SymMat2, 4>> th;
             const double trial_loss = eval_loss_and_grad(trial, tg, th);
             if (trial_loss < best_loss - 1e-6 && !HasSelfIntersectionQuick(trial, chain.closed)) {
                 best_curves = std::move(trial);

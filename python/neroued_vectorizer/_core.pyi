@@ -14,6 +14,7 @@ class TraceMode(Enum):
     LineArt = ...
 
 class TraceMethod(Enum):
+    Auto = ...
     Abutting = ...
     Overlapping = ...
 
@@ -74,6 +75,9 @@ class VectorizerConfig:
     ignore_background: bool
     auto_grouping: bool
     analytic_polish: bool
+    refine_face_colors: bool
+    max_working_dim: int
+    max_threads: int
     compute_quality: bool
     max_anchors: int
     def __init__(self) -> None: ...

@@ -120,12 +120,14 @@
     "noise_min_area",
     "max_stroke_width",
   ];
-  const SELECT_KEYS = ["mode", "seam_strategy", "palette"];
+  const SELECT_KEYS = ["mode", "seam_strategy", "palette", "max_working_dim"];
+  const INT_SELECT_KEYS = new Set(["max_working_dim"]);
   const BOOL_KEYS = [
     "detect_gradients",
     "detect_shapes",
     "snap_curves_to_lines",
     "analytic_polish",
+    "refine_face_colors",
     "create_fills",
     "create_strokes",
     "preserve_alpha",
@@ -139,7 +141,7 @@
 
     for (const k of SELECT_KEYS) {
       const el = $(`cfg_${k}`);
-      if (el && cfg[k] !== undefined) el.value = cfg[k];
+      if (el && cfg[k] !== undefined) el.value = String(cfg[k]);
     }
     for (const k of SLIDER_KEYS) {
       const slider = $(`cfg_${k}`);
@@ -161,7 +163,8 @@
   function readConfigFromUi() {
     const cfg = { ...state.config };
     for (const k of SELECT_KEYS) {
-      cfg[k] = $(`cfg_${k}`).value;
+      const raw = $(`cfg_${k}`).value;
+      cfg[k] = INT_SELECT_KEYS.has(k) ? Number(raw) : raw;
     }
     for (const k of SLIDER_KEYS) {
       cfg[k] = Number($(`cfg_${k}`).value);

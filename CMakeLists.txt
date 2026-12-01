@@ -79,6 +79,7 @@ add_library(neroued_vectorizer STATIC
     src/paint/gradient_detect.cpp
     src/paint/quantize.cpp
     src/paint/edge_settle.cpp
+    src/paint/face_refine.cpp
     src/paint/soft_unmix.cpp
     src/topology/planar_builder.cpp
     src/topology/subpixel_crack.cpp

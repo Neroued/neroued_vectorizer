@@ -23,7 +23,15 @@ std::vector<double> BuildBilateralLut(double color_sigma) {
     return lut;
 }
 
-cv::Mat BilateralPass(const cv::Mat& src, bool along_rows, const std::vector<double>& lut) {
+inline size_t RgbDist2(const cv::Vec4b& a, const cv::Vec4b& b) {
+    const int d0 = static_cast<int>(a[0]) - static_cast<int>(b[0]);
+    const int d1 = static_cast<int>(a[1]) - static_cast<int>(b[1]);
+    const int d2 = static_cast<int>(a[2]) - static_cast<int>(b[2]);
+    return static_cast<size_t>(d0 * d0 + d1 * d1 + d2 * d2);
+}
+
+cv::Mat BilateralPassStrided(const cv::Mat& src, bool along_rows, int stride,
+                             const std::vector<double>& lut) {
     const int w = src.cols, h = src.rows;
     cv::Mat dst(h, w, CV_8UC4);
 
@@ -32,8 +40,6 @@ cv::Mat BilateralPass(const cv::Mat& src, bool along_rows, const std::vector<dou
         [&](size_t y_begin, size_t y_end) {
             for (int y = static_cast<int>(y_begin); y < static_cast<int>(y_end); ++y) {
                 const auto* cur = src.ptr<cv::Vec4b>(y);
-                const auto* up  = y > 0 ? src.ptr<cv::Vec4b>(y - 1) : nullptr;
-                const auto* dn  = y + 1 < h ? src.ptr<cv::Vec4b>(y + 1) : nullptr;
                 auto* out       = dst.ptr<cv::Vec4b>(y);
 
                 for (int x = 0; x < w; ++x) {
@@ -43,23 +49,42 @@ cv::Mat BilateralPass(const cv::Mat& src, bool along_rows, const std::vector<dou
                         continue;
                     }
                     double s0 = p[0], s1 = p[1], s2 = p[2], wt_sum = 1.0;
-                    auto accum = [&](const cv::Vec4b* q) {
-                        if (!q || (*q)[3] < 128) return;
-                        const int d0    = static_cast<int>((*q)[0]) - static_cast<int>(p[0]);
-                        const int d1    = static_cast<int>((*q)[1]) - static_cast<int>(p[1]);
-                        const int d2    = static_cast<int>((*q)[2]) - static_cast<int>(p[2]);
-                        const double wt = lut[static_cast<size_t>(d0 * d0 + d1 * d1 + d2 * d2)];
-                        s0 += wt * (*q)[0];
-                        s1 += wt * (*q)[1];
-                        s2 += wt * (*q)[2];
+
+                    // Accumulate neighbor at +/- stride while checking intermediate pixels so
+                    // À-Trous steps never bridge across 1-2px thin outlines or sharp strokes.
+                    auto accum_dir = [&](int dx, int dy) {
+                        const int qx = x + dx * stride;
+                        const int qy = y + dy * stride;
+                        if (qx < 0 || qy < 0 || qx >= w || qy >= h) return;
+                        const auto& q = src.at<cv::Vec4b>(qy, qx);
+                        if (q[3] < 128) return;
+                        size_t d2 = RgbDist2(p, q);
+                        if (stride >= 2) {
+                            const auto& mid =
+                                src.at<cv::Vec4b>(y + dy * (stride / 2), x + dx * (stride / 2));
+                            if (mid[3] < 128) return;
+                            d2 = std::max(d2, RgbDist2(p, mid));
+                            if (stride >= 4) {
+                                const auto& m1 = src.at<cv::Vec4b>(y + dy, x + dx);
+                                const auto& m3 =
+                                    src.at<cv::Vec4b>(y + dy * (stride - 1), x + dx * (stride - 1));
+                                if (m1[3] < 128 || m3[3] < 128) return;
+                                d2 = std::max(d2, std::max(RgbDist2(p, m1), RgbDist2(p, m3)));
+                            }
+                        }
+                        const double wt = lut[d2];
+                        s0 += wt * q[0];
+                        s1 += wt * q[1];
+                        s2 += wt * q[2];
                         wt_sum += wt;
                     };
+
                     if (along_rows) {
-                        if (x > 0) accum(&cur[x - 1]);
-                        if (x + 1 < w) accum(&cur[x + 1]);
+                        accum_dir(-1, 0);
+                        accum_dir(1, 0);
                     } else {
-                        if (up) accum(&up[x]);
-                        if (dn) accum(&dn[x]);
+                        accum_dir(0, -1);
+                        accum_dir(0, 1);
                     }
                     const double inv = 1.0 / wt_sum;
                     out[x]           = {static_cast<uint8_t>(
@@ -82,10 +107,132 @@ cv::Mat BilateralSmooth(const cv::Mat& src_rgba8, int passes, double color_sigma
     const auto lut = BuildBilateralLut(color_sigma);
     cv::Mat cur    = src_rgba8.clone();
     for (int i = 0; i < passes; ++i) {
-        cur = BilateralPass(cur, true, lut);
-        cur = BilateralPass(cur, false, lut);
+        cur = BilateralPassStrided(cur, true, 1, lut);
+        cur = BilateralPassStrided(cur, false, 1, lut);
     }
     return cur;
+}
+
+cv::Mat BilateralSmoothMultiscale(const cv::Mat& src_rgba8, double color_sigma, bool strong) {
+    if (src_rgba8.empty()) return src_rgba8.clone();
+    const int max_dim = std::max(src_rgba8.cols, src_rgba8.rows);
+    std::vector<int> strides;
+    if (max_dim < 384) {
+        strides = {1, 1};
+    } else if (max_dim < 896) {
+        strides = strong ? std::vector<int>{1, 2, 2, 1} : std::vector<int>{1, 2, 1};
+    } else {
+        strides = strong ? std::vector<int>{1, 2, 4, 2, 1} : std::vector<int>{1, 2, 4, 1};
+    }
+
+    const auto lut = BuildBilateralLut(color_sigma);
+    cv::Mat cur    = src_rgba8.clone();
+    for (int s : strides) {
+        cur = BilateralPassStrided(cur, true, s, lut);
+        cur = BilateralPassStrided(cur, false, s, lut);
+    }
+    return cur;
+}
+
+cv::Mat DeringJpegChroma(const cv::Mat& src_rgba8) {
+    if (src_rgba8.empty()) return src_rgba8.clone();
+    const int w    = src_rgba8.cols;
+    const int h    = src_rgba8.rows;
+    const size_t n = static_cast<size_t>(w) * h;
+
+    std::vector<float> L(n, 0.0f), A(n, 0.0f), B(n, 0.0f);
+    std::vector<uint8_t> opaque(n, 0);
+
+    ParallelChunks(static_cast<size_t>(h), std::max<size_t>(1, 32768 / std::max(w, 1)),
+                   [&](size_t y0, size_t y1) {
+                       for (int y = static_cast<int>(y0); y < static_cast<int>(y1); ++y) {
+                           const auto* row = src_rgba8.ptr<cv::Vec4b>(y);
+                           const size_t ro = static_cast<size_t>(y) * w;
+                           for (int x = 0; x < w; ++x) {
+                               if (row[x][3] < 128) continue;
+                               const Color3 lab = SrgbU8ToOkLab(row[x][0], row[x][1], row[x][2]);
+                               const size_t idx = ro + x;
+                               L[idx]           = static_cast<float>(lab[0]);
+                               A[idx]           = static_cast<float>(lab[1]);
+                               B[idx]           = static_cast<float>(lab[2]);
+                               opaque[idx]      = 1;
+                           }
+                       }
+                   });
+
+    std::vector<float> A2 = A, B2 = B;
+    constexpr float kInvL2 = 1.0f / (4.5f * 4.5f);
+    constexpr float kInvC2 = 1.0f / (5.0f * 5.0f);
+
+    auto smooth_pass = [&](bool horiz, int stride, const std::vector<float>& inA,
+                           const std::vector<float>& inB, std::vector<float>& outA,
+                           std::vector<float>& outB) {
+        ParallelChunks(static_cast<size_t>(h), std::max<size_t>(1, 32768 / std::max(w, 1)),
+                       [&](size_t y0, size_t y1) {
+                           for (int y = static_cast<int>(y0); y < static_cast<int>(y1); ++y) {
+                               const size_t ro = static_cast<size_t>(y) * w;
+                               for (int x = 0; x < w; ++x) {
+                                   const size_t i = ro + x;
+                                   if (!opaque[i]) {
+                                       outA[i] = inA[i];
+                                       outB[i] = inB[i];
+                                       continue;
+                                   }
+                                   const float l0 = L[i], a0 = inA[i], b0 = inB[i];
+                                   float sa = a0, sb = b0, sw = 1.0f;
+                                   auto tap = [&](int qx, int qy) {
+                                       if (qx < 0 || qy < 0 || qx >= w || qy >= h) return;
+                                       const size_t j = static_cast<size_t>(qy) * w + qx;
+                                       if (!opaque[j]) return;
+                                       const float dl = L[j] - l0;
+                                       const float da = inA[j] - a0;
+                                       const float db = inB[j] - b0;
+                                       const float d =
+                                           1.0f + dl * dl * kInvL2 + (da * da + db * db) * kInvC2;
+                                       const float wt = 1.0f / (d * d);
+                                       sa += wt * inA[j];
+                                       sb += wt * inB[j];
+                                       sw += wt;
+                                   };
+                                   if (horiz) {
+                                       tap(x - stride, y);
+                                       tap(x + stride, y);
+                                   } else {
+                                       tap(x, y - stride);
+                                       tap(x, y + stride);
+                                   }
+                                   outA[i] = sa / sw;
+                                   outB[i] = sb / sw;
+                               }
+                           }
+                       });
+    };
+
+    for (int stride : {1, 2}) {
+        smooth_pass(true, stride, A, B, A2, B2);
+        smooth_pass(false, stride, A2, B2, A, B);
+    }
+
+    cv::Mat dst = src_rgba8.clone();
+    ParallelChunks(static_cast<size_t>(h), std::max<size_t>(1, 32768 / std::max(w, 1)),
+                   [&](size_t y0, size_t y1) {
+                       for (int y = static_cast<int>(y0); y < static_cast<int>(y1); ++y) {
+                           auto* row       = dst.ptr<cv::Vec4b>(y);
+                           const size_t ro = static_cast<size_t>(y) * w;
+                           for (int x = 0; x < w; ++x) {
+                               const size_t i = ro + x;
+                               if (!opaque[i]) continue;
+                               const Color3 srgb = OkLabToSrgb({L[i], A[i], B[i]});
+                               row[x][0]         = static_cast<uint8_t>(std::clamp<int>(
+                                   static_cast<int>(std::lround(srgb[0] * 255.0)), 0, 255));
+                               row[x][1]         = static_cast<uint8_t>(std::clamp<int>(
+                                   static_cast<int>(std::lround(srgb[1] * 255.0)), 0, 255));
+                               row[x][2]         = static_cast<uint8_t>(std::clamp<int>(
+                                   static_cast<int>(std::lround(srgb[2] * 255.0)), 0, 255));
+                           }
+                       }
+                   });
+    return dst;
 }
 
 std::vector<uint8_t> ComputeOwnColorMask(const cv::Mat& rgba8, const std::vector<uint8_t>* mask) {

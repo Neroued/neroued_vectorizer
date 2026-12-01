@@ -122,7 +122,7 @@ std::vector<Point> ResampleClosed(const std::vector<Point>& pts, double step) {
 std::vector<Point> SmoothPinnedOpen(const std::vector<Point>& pts, double sigma, double ds) {
     if (pts.size() <= 3 || sigma <= 1e-3) return pts;
     const double sig_idx = sigma / std::max(ds, 0.25);
-    const int rad        = std::clamp(static_cast<int>(std::ceil(2.5 * sig_idx)), 1, 20);
+    const int rad        = std::clamp(static_cast<int>(std::ceil(2.5 * sig_idx)), 1, 36);
     std::vector<double> kern(static_cast<size_t>(rad + 1));
     for (int k = 0; k <= rad; ++k) kern[k] = std::exp(-0.5 * (k * k) / (sig_idx * sig_idx));
 
@@ -148,7 +148,7 @@ std::vector<Point> SmoothClosed(const std::vector<Point>& pts, double sigma, dou
     const int n = static_cast<int>(pts.size());
     if (n < 5 || sigma <= 1e-3) return pts;
     const double sig_idx = sigma / std::max(ds, 0.25);
-    const int rad = std::clamp(static_cast<int>(std::ceil(2.5 * sig_idx)), 1, std::min(20, n / 3));
+    const int rad = std::clamp(static_cast<int>(std::ceil(2.5 * sig_idx)), 1, std::min(36, n / 3));
     std::vector<double> kern(static_cast<size_t>(rad + 1));
     for (int k = 0; k <= rad; ++k) kern[k] = std::exp(-0.5 * (k * k) / (sig_idx * sig_idx));
 
@@ -661,8 +661,10 @@ CubicEval FitSingleSpan(const std::vector<Point>& pts, int first, int last, Vec2
         return ev;
     }
 
-    // Chord-length parameterization
-    std::vector<double> u(static_cast<size_t>(m), 0.0);
+    // Chord-length parameterization (thread-local buffer avoids heap churn in O(N^2) DP)
+    thread_local std::vector<double> u;
+    u.resize(static_cast<size_t>(m));
+    u[0] = 0.0;
     for (int k = 1; k < m; ++k)
         u[static_cast<size_t>(k)] =
             u[static_cast<size_t>(k - 1)] +
@@ -674,7 +676,8 @@ CubicEval FitSingleSpan(const std::vector<Point>& pts, int first, int last, Vec2
         ev.rms_err = 0.0;
         return ev;
     }
-    for (double& val : u) val /= total;
+    const double inv_total = 1.0 / total;
+    for (double& val : u) val *= inv_total;
 
     Cubic c = GenerateSchneiderCubic(pts, first, last, u, t_left, t_right_in);
 
@@ -971,8 +974,12 @@ std::vector<Cubic> FitPolylineInternal(const std::vector<Point>& raw, bool close
     double eff_cdeg  = style.corner_deg;
     bool restore     = style.restore_corners;
     if (edge_class == EdgeClass::SmoothContour) {
-        eff_tol   = std::max(style.tol, 0.72);
-        eff_sigma = std::max(style.sigma, 3.6);
+        const double dim_scale =
+            (width > 0 && height > 0)
+                ? std::clamp(std::sqrt(static_cast<double>(width) * height) / 512.0, 0.35, 2.2)
+                : 1.0;
+        eff_tol   = std::max(style.tol, 0.75 * dim_scale);
+        eff_sigma = std::max(style.sigma, 3.8 * dim_scale);
         eff_cdeg  = 180.0; // no sharp corners on quantized tone contours
         restore   = false;
     } else if (edge_class == EdgeClass::Hard) {
@@ -989,6 +996,9 @@ std::vector<Cubic> FitPolylineInternal(const std::vector<Point>& raw, bool close
     if (total_len < 1e-4) return {};
     if (total_len < 24.0 && edge_class == EdgeClass::CrispAA) {
         eff_tol = std::min(eff_tol, std::max(0.14, total_len * 0.012));
+    }
+    if (edge_class == EdgeClass::SmoothContour) {
+        eff_sigma = std::min(eff_sigma, std::max(0.6, total_len * 0.06));
     }
 
     // Pure pixel-grid Hard chains (1px holes, 1px lines, checkerboards, axis-aligned pixel art):

@@ -282,7 +282,8 @@ double QuickOtsuUnsaidRms(const std::vector<UsedBin>& used, int k) {
     return weight_sum > 0.0 ? std::sqrt(err_sum / weight_sum) : 0.0;
 }
 
-bool DetectContinuousTone(const cv::Mat& rgba8) {
+bool DetectContinuousTone(const cv::Mat& rgba8, double& out_rms16) {
+    out_rms16   = 0.0;
     const int w = rgba8.cols, h = rgba8.rows;
     std::array<uint8_t, 3> lo{255, 255, 255}, hi{0, 0, 0};
     uint64_t opaque = 0, neutral = 0;
@@ -326,6 +327,7 @@ bool DetectContinuousTone(const cv::Mat& rgba8) {
         if (bin.n > 0) used.push_back({bin.Mean(), static_cast<double>(bin.n)});
 
     const double eight = QuickOtsuUnsaidRms(used, 8);
+    out_rms16          = QuickOtsuUnsaidRms(used, 16);
     if (eight <= 6.0) return false;
     const double one = QuickOtsuUnsaidRms(used, 1);
     if (eight <= 0.065 * one) return false;
@@ -333,18 +335,20 @@ bool DetectContinuousTone(const cv::Mat& rgba8) {
     auto is_one_line = [&]() -> bool {
         return 20 * neutral >= 19 * opaque || 20 * CountOnOneToneCurve(rgba8) >= 19 * opaque;
     };
-    if (eight > 0.1 * one) {
-        return !(QuickOtsuUnsaidRms(used, 16) <= 0.1 * eight && is_one_line());
-    }
-    return QuickOtsuUnsaidRms(used, 16) > 0.1 * eight && is_one_line();
+    if (eight > 0.1 * one) { return !(out_rms16 <= 0.1 * eight && is_one_line()); }
+    return out_rms16 > 0.1 * eight && is_one_line();
 }
 
-AlphaKind ClassifyAlpha(const cv::Mat& rgba) {
-    const int w = rgba.cols, h = rgba.rows;
+AlphaKind ClassifyAlpha(const cv::Mat& rgba, bool& out_binary_cutout) {
+    out_binary_cutout    = false;
+    const int w          = rgba.cols;
+    const int h          = rgba.rows;
     int partial_count    = 0;
     int interior_partial = 0;
     int zero_count       = 0;
     int full_count       = 0;
+    int rim_edges        = 0;
+    int rim_soft_edges   = 0;
 
     for (int y = 0; y < h; ++y) {
         const auto* row = rgba.ptr<cv::Vec4f>(y);
@@ -354,9 +358,13 @@ AlphaKind ClassifyAlpha(const cv::Mat& rgba) {
                 ++zero_count;
             } else if (a >= 1.0f - 1.5f / 255.0f) {
                 ++full_count;
+                if ((x + 1 < w && row[x + 1][3] <= 0.02f) || (x > 0 && row[x - 1][3] <= 0.02f) ||
+                    (y + 1 < h && rgba.ptr<cv::Vec4f>(y + 1)[x][3] <= 0.02f) ||
+                    (y > 0 && rgba.ptr<cv::Vec4f>(y - 1)[x][3] <= 0.02f)) {
+                    ++rim_edges;
+                }
             } else {
                 ++partial_count;
-                // Check if within 2px of a near-transparent pixel (cutout AA rim)
                 bool near_zero = false;
                 for (int dy = -2; dy <= 2 && !near_zero; ++dy) {
                     const int yy = y + dy;
@@ -371,19 +379,124 @@ AlphaKind ClassifyAlpha(const cv::Mat& rgba) {
                         }
                     }
                 }
-                if (!near_zero) ++interior_partial;
+                if (!near_zero)
+                    ++interior_partial;
+                else
+                    ++rim_soft_edges;
             }
         }
     }
 
     if (zero_count == 0 && partial_count == 0) return AlphaKind::Opaque;
     if (interior_partial > 0) return AlphaKind::Translucent;
-    // Semi-transparent pixels exist only along transparent rims (or pure binary cutout)
     if (full_count == 0 && partial_count > 0) return AlphaKind::Translucent;
+    // Detect hard binary alpha cutout (zero or near-zero AA pixels along alpha silhouette)
+    if (rim_edges >= 24 && rim_soft_edges * 8 < rim_edges) { out_binary_cutout = true; }
     return AlphaKind::CutoutAA;
 }
 
 } // namespace
+
+int DetectUpscaledPixelArt(const cv::Mat& input, int* out_phase_x, int* out_phase_y) {
+    if (out_phase_x) *out_phase_x = 0;
+    if (out_phase_y) *out_phase_y = 0;
+    if (input.empty() || input.cols < 24 || input.rows < 24) return 1;
+
+    cv::Mat m8;
+    if (input.depth() == CV_16U) {
+        input.convertTo(m8, CV_8U, 1.0 / 257.0);
+    } else if (input.depth() == CV_8U) {
+        m8 = input;
+    } else {
+        return 1;
+    }
+
+    const int w  = m8.cols;
+    const int h  = m8.rows;
+    const int ch = m8.channels();
+    auto px_diff = [&](const uint8_t* a, const uint8_t* b) -> int {
+        int md = 0;
+        for (int c = 0; c < ch; ++c) md = std::max(md, std::abs(int(a[c]) - int(b[c])));
+        return md;
+    };
+
+    // Sample row/col color transitions (stride <= 2 for speed on large images)
+    const int y_step = std::max(1, h / 512);
+    const int x_step = std::max(1, w / 512);
+
+    std::vector<double> col_edge(static_cast<size_t>(w), 0.0);
+    std::vector<double> row_edge(static_cast<size_t>(h), 0.0);
+    double total_col_e = 0.0, total_row_e = 0.0;
+
+    for (int y = 0; y < h; y += y_step) {
+        const uint8_t* row = m8.ptr<uint8_t>(y);
+        for (int x = 1; x < w; ++x) {
+            if (px_diff(row + x * ch, row + (x - 1) * ch) > 5) {
+                col_edge[static_cast<size_t>(x)] += 1.0;
+                total_col_e += 1.0;
+            }
+        }
+    }
+    for (int y = 1; y < h; ++y) {
+        const uint8_t* r0 = m8.ptr<uint8_t>(y - 1);
+        const uint8_t* r1 = m8.ptr<uint8_t>(y);
+        for (int x = 0; x < w; x += x_step) {
+            if (px_diff(r1 + x * ch, r0 + x * ch) > 5) {
+                row_edge[static_cast<size_t>(y)] += 1.0;
+                total_row_e += 1.0;
+            }
+        }
+    }
+
+    if (total_col_e < 32.0 || total_row_e < 32.0) return 1;
+
+    const int max_k = std::min(24, std::min(w, h) / 8);
+    for (int k = max_k; k >= 3; --k) {
+        int best_px = 0, best_py = 0;
+        double best_cx = 0.0, best_cy = 0.0;
+        for (int p = 0; p < k; ++p) {
+            double sx = 0.0;
+            for (int x = (p == 0 ? k : p); x < w; x += k) sx += col_edge[static_cast<size_t>(x)];
+            if (sx > best_cx) {
+                best_cx = sx;
+                best_px = p;
+            }
+            double sy = 0.0;
+            for (int y = (p == 0 ? k : p); y < h; y += k) sy += row_edge[static_cast<size_t>(y)];
+            if (sy > best_cy) {
+                best_cy = sy;
+                best_py = p;
+            }
+        }
+
+        if (best_cx < 0.92 * total_col_e || best_cy < 0.92 * total_row_e) continue;
+
+        // Require genuinely active grid transitions across >= 6 distinct columns and >= 6 rows
+        int active_gx = 0, active_gy = 0;
+        for (int x = (best_px == 0 ? k : best_px); x < w; x += k)
+            if (col_edge[static_cast<size_t>(x)] >= 2.0) ++active_gx;
+        for (int y = (best_py == 0 ? k : best_py); y < h; y += k)
+            if (row_edge[static_cast<size_t>(y)] >= 2.0) ++active_gy;
+        if (active_gx < 6 || active_gy < 6) continue;
+
+        // Verify block interiors are overwhelmingly flat (not anti-aliased artwork on a grid)
+        int interior_pairs = 0, interior_flat = 0;
+        for (int y = 0; y < h; y += std::max(1, y_step * 2)) {
+            const uint8_t* row = m8.ptr<uint8_t>(y);
+            for (int x = 1; x < w; ++x) {
+                if ((x % k) == best_px) continue;
+                ++interior_pairs;
+                if (px_diff(row + x * ch, row + (x - 1) * ch) <= 4) ++interior_flat;
+            }
+        }
+        if (interior_pairs > 0 && interior_flat * 100 >= interior_pairs * 96) {
+            if (out_phase_x) *out_phase_x = best_px;
+            if (out_phase_y) *out_phase_y = best_py;
+            return k;
+        }
+    }
+    return 1;
+}
 
 FitStyle BuildFitStyle(const VectorizerConfig& config) {
     const double fidelity = std::clamp(config.path_fidelity, 0.0, 100.0) / 100.0;
@@ -451,19 +564,27 @@ ImageData NormalizeAndAnalyze(const cv::Mat& input, const VectorizerConfig& conf
 
     if (img.empty) return img;
 
-    img.alpha_kind = ClassifyAlpha(img.rgba);
+    img.alpha_kind = ClassifyAlpha(img.rgba, img.has_binary_cutout);
+
+    // Detect upscaled nearest-neighbor pixel art before any deblocking or smoothing.
+    img.pixel_block_size = DetectUpscaledPixelArt(img.rgba8);
 
     // JPEG deblocking strength by mode / palette size
     int deblock_strength = 1;
-    if (config.mode == TraceMode::BlackAndWhite || config.mode == TraceMode::LineArt)
+    if (config.mode == TraceMode::BlackAndWhite || config.mode == TraceMode::LineArt ||
+        img.pixel_block_size >= 3)
         deblock_strength = 0;
     else if (config.palette == PaletteMode::FullTone || config.max_colors > 16 ||
              config.mode == TraceMode::Photo)
         deblock_strength = 2;
 
     cv::Mat working8;
-    if (DeblockJpeg(img.rgba8, working8, deblock_strength)) {
+    if (deblock_strength > 0 && DeblockJpeg(img.rgba8, working8, deblock_strength)) {
         img.is_jpeg_blocked = true;
+        if (config.mode != TraceMode::BlackAndWhite && config.mode != TraceMode::LineArt &&
+            config.mode != TraceMode::Grayscale) {
+            working8 = DeringJpegChroma(working8);
+        }
     } else {
         working8 = img.rgba8.clone();
     }
@@ -473,40 +594,73 @@ ImageData NormalizeAndAnalyze(const cv::Mat& input, const VectorizerConfig& conf
         working8 = NormalizePaperIllumination(working8);
     }
 
-    img.is_continuous_tone = DetectContinuousTone(working8);
+    img.is_continuous_tone = DetectContinuousTone(working8, img.color_rms_16);
 
-    // Compute flat fraction (how many opaque pixels sit in clean flat interiors)
-    int opaque_px = 0, flat_px = 0;
+    // Compute image texture, flatness, grayscale, and bimodal B&W statistics for 6-class profiling.
+    int opaque_px = 0, flat_px = 0, smooth_px = 0, chrom_px = 0, bw_extreme_px = 0;
     for (int y = 0; y < img.height; ++y) {
         const auto* row = working8.ptr<cv::Vec4b>(y);
         for (int x = 0; x < img.width; ++x) {
             if (row[x][3] < 128) continue;
             ++opaque_px;
-            bool flat = true;
+            const int hi = std::max({row[x][0], row[x][1], row[x][2]});
+            const int lo = std::min({row[x][0], row[x][1], row[x][2]});
+            if (hi - lo > 4) ++chrom_px;
+            const uint8_t luma = LumaU8(row[x][0], row[x][1], row[x][2]);
+            if (luma <= 12 || luma >= 243) ++bw_extreme_px;
+
+            int max_nb_diff = 0;
             for (const auto& [dx, dy] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
                 const int xx = x + dx, yy = y + dy;
                 if (xx < 0 || yy < 0 || xx >= img.width || yy >= img.height) continue;
                 const auto& nb = working8.at<cv::Vec4b>(yy, xx);
                 if (nb[3] < 128) continue;
-                if (std::abs(int(row[x][0]) - nb[0]) > 3 || std::abs(int(row[x][1]) - nb[1]) > 3 ||
-                    std::abs(int(row[x][2]) - nb[2]) > 3) {
-                    flat = false;
-                    break;
-                }
+                max_nb_diff = std::max(max_nb_diff, std::abs(int(row[x][0]) - nb[0]));
+                max_nb_diff = std::max(max_nb_diff, std::abs(int(row[x][1]) - nb[1]));
+                max_nb_diff = std::max(max_nb_diff, std::abs(int(row[x][2]) - nb[2]));
             }
-            if (flat) ++flat_px;
+            if (max_nb_diff <= 3) ++flat_px;
+            if (max_nb_diff <= 14) ++smooth_px;
         }
     }
-    img.flat_fraction = opaque_px > 0 ? static_cast<double>(flat_px) / opaque_px : 0.0;
+    img.flat_fraction   = opaque_px > 0 ? static_cast<double>(flat_px) / opaque_px : 0.0;
+    img.smooth_fraction = opaque_px > 0 ? static_cast<double>(smooth_px) / opaque_px : 0.0;
+    img.is_grayscale    = opaque_px > 0 && chrom_px <= std::max(2, opaque_px / 400);
+    const double bw_extreme_frac =
+        opaque_px > 0 ? static_cast<double>(bw_extreme_px) / opaque_px : 0.0;
 
-    // Apply edge-preserving bilateral filter ONLY for continuous-tone images (never flat art / B&W)
+    // 6-class universal image profiling
+    if (img.pixel_block_size >= 3) {
+        img.profile = ImageProfile::UpscaledPixelArt;
+    } else if (img.is_grayscale && !img.is_continuous_tone && bw_extreme_frac >= 0.86) {
+        img.profile = ImageProfile::BlackAndWhite;
+    } else if ((!img.is_continuous_tone && img.flat_fraction >= 0.65) ||
+               (img.color_rms_16 <= 5.8 && img.flat_fraction >= 0.58)) {
+        img.profile = ImageProfile::FlatLogo;
+    } else if (img.smooth_fraction >= 0.76 || img.flat_fraction >= 0.35 ||
+               img.color_rms_16 <= 15.0) {
+        img.profile = ImageProfile::Illustration;
+    } else {
+        img.profile = ImageProfile::Photo;
+    }
+
+    // Apply multiscale edge-preserving bilateral filter ONLY for shaded illustrations / photos
+    // (never for flat logos, B&W scans, line art, or upscaled pixel art).
     const bool apply_smooth =
-        (config.mode == TraceMode::Photo) ||
-        (config.mode != TraceMode::BlackAndWhite && config.mode != TraceMode::LineArt &&
-         config.mode != TraceMode::FlatGraphic && img.is_continuous_tone);
+        (img.pixel_block_size < 3) &&
+        ((config.mode == TraceMode::Photo) ||
+         (config.mode == TraceMode::Illustration && img.is_continuous_tone) ||
+         (config.mode == TraceMode::Auto &&
+          (img.profile == ImageProfile::Photo ||
+           (img.profile == ImageProfile::Illustration && img.is_continuous_tone))));
 
     if (apply_smooth) {
-        img.work_rgba8 = BilateralSmooth(working8, 3, 20.0);
+        const bool is_photo =
+            (config.mode == TraceMode::Photo) ||
+            (config.mode == TraceMode::Auto && img.profile == ImageProfile::Photo);
+        const bool strong_smooth = is_photo || img.is_jpeg_blocked;
+        const double color_sigma = is_photo ? 22.0 : (img.is_jpeg_blocked ? 20.0 : 17.0);
+        img.work_rgba8           = BilateralSmoothMultiscale(working8, color_sigma, strong_smooth);
     } else {
         img.work_rgba8 = std::move(working8);
     }

@@ -34,6 +34,7 @@ TraceMode ParseMode(const std::string& v) {
 
 TraceMethod ParseMethod(const std::string& v) {
     const std::string k = NormalizeKey(v);
+    if (k == "auto") return TraceMethod::Auto;
     if (k == "abutting" || k == "watertight") return TraceMethod::Abutting;
     if (k == "overlapping" || k == "stacked" || k == "layered") return TraceMethod::Overlapping;
     throw std::runtime_error("unknown method: " + v);
@@ -64,7 +65,7 @@ void PrintHelp() {
         << "                        low_fidelity_photo|3_colors|6_colors|16_colors|\n"
         << "                        shades_of_gray|bw_logo|technical_drawing|line_art\n"
         << "  --mode MODE           auto|flat_graphic|illustration|photo|grayscale|bw|line_art\n"
-        << "  --method METHOD       abutting|overlapping\n"
+        << "  --method METHOD       auto|abutting|overlapping\n"
         << "  --seam STRATEGY       none|clipped_seam_strokes|micro_overlap\n"
         << "  --palette MODE        auto|limited|full_tone\n"
         << "  --colors N            max colors in [2, 256] (default: 16)\n"
@@ -73,8 +74,11 @@ void PrintHelp() {
         << "  --fidelity V          path fidelity in [0, 100] (default: 60)\n"
         << "  --corners V           corner sensitivity in [0, 100] (default: 65)\n"
         << "  --noise N             minimum region area in px^2 (default: 8)\n"
+        << "  --max-working-dim N   working long-edge cap: 0=auto, >0=px, -1=off (default: 0)\n"
+        << "  --max-threads N       worker thread limit: 0=auto (default: 0)\n"
         << "  --max-stroke-width W  maximum centerline stroke width in px (default: 10)\n"
         << "  --no-gradients        disable linear/radial gradient detection\n"
+        << "  --no-face-refine      disable per-face local color and gradient polish\n"
         << "  --shapes              enable geometric primitive recognition\n"
         << "  --snap                enable line/arc/upright snapping\n"
         << "  --strokes             enable centerline stroke extraction\n"
@@ -101,6 +105,10 @@ int main(int argc, char** argv) {
             }
             if (arg == "--no-gradients") {
                 config.detect_gradients = false;
+                continue;
+            }
+            if (arg == "--no-face-refine") {
+                config.refine_face_colors = false;
                 continue;
             }
             if (arg == "--shapes") {
@@ -164,6 +172,10 @@ int main(int argc, char** argv) {
                 config.corners = std::stod(val);
             else if (arg == "--noise")
                 config.noise_min_area = std::stoi(val);
+            else if (arg == "--max-working-dim")
+                config.max_working_dim = std::stoi(val);
+            else if (arg == "--max-threads")
+                config.max_threads = std::stoi(val);
             else if (arg == "--max-stroke-width")
                 config.max_stroke_width = std::stod(val);
             else if (arg == "--log-level")

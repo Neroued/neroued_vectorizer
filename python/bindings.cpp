@@ -67,6 +67,7 @@ PYBIND11_MODULE(_core, m) {
         .value("LineArt", TraceMode::LineArt);
 
     py::enum_<TraceMethod>(m, "TraceMethod")
+        .value("Auto", TraceMethod::Auto)
         .value("Abutting", TraceMethod::Abutting)
         .value("Overlapping", TraceMethod::Overlapping);
 
@@ -147,6 +148,9 @@ PYBIND11_MODULE(_core, m) {
         .def_readwrite("ignore_background", &VectorizerConfig::ignore_background)
         .def_readwrite("auto_grouping", &VectorizerConfig::auto_grouping)
         .def_readwrite("analytic_polish", &VectorizerConfig::analytic_polish)
+        .def_readwrite("refine_face_colors", &VectorizerConfig::refine_face_colors)
+        .def_readwrite("max_working_dim", &VectorizerConfig::max_working_dim)
+        .def_readwrite("max_threads", &VectorizerConfig::max_threads)
         .def_readwrite("compute_quality", &VectorizerConfig::compute_quality)
         .def_readwrite("max_anchors", &VectorizerConfig::max_anchors);
 

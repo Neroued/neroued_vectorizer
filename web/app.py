@@ -48,6 +48,7 @@ MODE_MAP: dict[str, nv.TraceMode] = {
 MODE_NAME = {v: k for k, v in MODE_MAP.items()}
 
 METHOD_MAP: dict[str, nv.TraceMethod] = {
+    "Auto": nv.TraceMethod.Auto,
     "Abutting": nv.TraceMethod.Abutting,
     "Overlapping": nv.TraceMethod.Overlapping,
 }
@@ -105,6 +106,9 @@ def config_to_dict(cfg: nv.VectorizerConfig) -> dict[str, Any]:
         "ignore_background": bool(cfg.ignore_background),
         "auto_grouping": bool(cfg.auto_grouping),
         "analytic_polish": bool(cfg.analytic_polish),
+        "refine_face_colors": bool(cfg.refine_face_colors),
+        "max_working_dim": int(cfg.max_working_dim),
+        "max_threads": int(cfg.max_threads),
         "compute_quality": bool(cfg.compute_quality),
     }
 
@@ -128,7 +132,7 @@ def dict_to_config(data: dict[str, Any]) -> nv.VectorizerConfig:
             raise ValueError(f"Unknown palette: {data['palette']}")
         cfg.palette = PALETTE_MAP[data["palette"]]
 
-    int_fields = ("max_colors", "threshold", "noise_min_area")
+    int_fields = ("max_colors", "threshold", "noise_min_area", "max_working_dim", "max_threads")
     float_fields = ("color_detail", "path_fidelity", "corners", "max_stroke_width")
     bool_fields = (
         "detect_gradients",
@@ -140,6 +144,7 @@ def dict_to_config(data: dict[str, Any]) -> nv.VectorizerConfig:
         "ignore_background",
         "auto_grouping",
         "analytic_polish",
+        "refine_face_colors",
         "compute_quality",
     )
     for k in int_fields:
@@ -173,7 +178,21 @@ class ImageStore:
         arr = np.frombuffer(raw_bytes, dtype=np.uint8)
         mat = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
         if mat is None or mat.size == 0:
-            raise HTTPException(status_code=400, detail="无法解码该图片格式（支持 PNG/JPG/BMP/WEBP/TIFF）")
+            # Fallback for formats OpenCV lacks on Linux (e.g., GIF)
+            try:
+                import io
+                from PIL import Image
+
+                with Image.open(io.BytesIO(raw_bytes)) as pil_im:
+                    pil_im.seek(0)
+                    rgba = np.array(pil_im.convert("RGBA"), dtype=np.uint8)
+                    mat = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)
+            except Exception:
+                mat = None
+        if mat is None or mat.size == 0:
+            raise HTTPException(
+                status_code=400, detail="无法解码该图片格式（支持 PNG/JPG/GIF/BMP/WEBP/TIFF）"
+            )
 
         bit_depth = 16 if mat.dtype == np.uint16 else 8
         channels = 1 if mat.ndim == 2 else mat.shape[2]

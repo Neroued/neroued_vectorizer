@@ -180,6 +180,7 @@ struct Paint {
     Point axis{1.0, 0.0};  // Linear: end - origin
     Point radii{1.0, 1.0}; // Radial: rx, ry
     double angle = 0.0;    // Radial: rotation in radians
+    Point focal{0.0, 0.0}; // Radial: normalized focal point inside unit circle (|focal| < 1)
 
     static Paint MakeSolid(Color3 srgb, double opacity = 1.0) {
         Paint p;
@@ -218,7 +219,14 @@ struct Paint {
             const double c = std::cos(angle), s = std::sin(angle);
             const double lx = (c * d.x + s * d.y) / std::max(radii.x, 1e-6);
             const double ly = (-s * d.x + c * d.y) / std::max(radii.y, 1e-6);
-            return std::hypot(lx, ly);
+            const double f2 = focal.x * focal.x + focal.y * focal.y;
+            if (f2 <= 1e-12) return std::hypot(lx, ly);
+            const double qx   = lx - focal.x;
+            const double qy   = ly - focal.y;
+            const double a_cf = std::max(1e-6, 1.0 - f2);
+            const double b_cf = qx * focal.x + qy * focal.y;
+            const double c_cf = qx * qx + qy * qy;
+            return (b_cf + std::sqrt(std::max(0.0, b_cf * b_cf + a_cf * c_cf))) / a_cf;
         }
         return 0.0;
     }
@@ -263,6 +271,15 @@ struct Paint {
 
 enum class AlphaKind { Opaque, CutoutAA, Translucent };
 
+enum class ImageProfile {
+    FlatLogo,
+    GradientHybrid,
+    Illustration,
+    Photo,
+    BlackAndWhite,
+    UpscaledPixelArt,
+};
+
 struct ImageData {
     int width            = 0;
     int height           = 0;
@@ -273,12 +290,18 @@ struct ImageData {
 
     cv::Mat rgba;       // CV_32FC4: original straight encoded sRGB [0,1], RGB=0 when alpha==0
     cv::Mat rgba8;      // CV_8UC4: original 8-bit RGBA [0,255]
-    cv::Mat work_rgba;  // CV_32FC4: deblocked (+ bilateral for photo) for segmentation
+    cv::Mat work_rgba;  // CV_32FC4: deblocked (+ bilateral for photo/art) for segmentation
     cv::Mat work_rgba8; // CV_8UC4: corresponding 8-bit working view
 
     bool is_jpeg_blocked    = false;
     bool is_continuous_tone = false;
+    bool is_grayscale       = false;
+    bool has_binary_cutout  = false;
     double flat_fraction    = 0.0;
+    double smooth_fraction  = 0.0;
+    double color_rms_16     = 0.0;
+    int pixel_block_size    = 1;
+    ImageProfile profile    = ImageProfile::Illustration;
     std::vector<uint8_t> own_mask; // 1 = pure non-blend pixel, 0 = blend or transparent
 
     Color4 PixelAt(int x, int y) const {
@@ -309,6 +332,30 @@ struct LabelField {
     std::array<double, 2> bw_tones{1.0, 0.0}; // [white_luma, black_luma] in [0,1] for B&W
 };
 
+/// Compact per-pixel sparse class weights (up to 3 active classes per pixel, 16 bytes/pixel).
+struct SoftMix {
+    std::array<int8_t, 3> cls{-1, -1, -1};
+    uint8_t n = 0;
+    std::array<float, 3> w{0.0f, 0.0f, 0.0f};
+
+    void SetSingle(int c) {
+        n      = 1;
+        cls[0] = static_cast<int8_t>(c);
+        cls[1] = -1;
+        cls[2] = -1;
+        w[0]   = 1.0f;
+        w[1]   = 0.0f;
+        w[2]   = 0.0f;
+    }
+
+    float WeightOf(int c) const {
+        for (uint8_t k = 0; k < n; ++k) {
+            if (cls[k] == c) return w[k];
+        }
+        return 0.0f;
+    }
+};
+
 struct SoftField {
     int width             = 0;
     int height            = 0;
@@ -316,9 +363,11 @@ struct SoftField {
     int transparent_class = -1; // index of transparent class if present
     bool linear_blend     = false;
     bool is_aliased       = false;
-    std::vector<Paint> class_paints;         // size = num_classes
-    std::vector<std::vector<float>> weights; // [class][w*h], sum_c w[c][i] == 1
-    std::vector<int> dominant;               // w*h argmax class (or kTransparentLabel)
+    std::vector<Paint> class_paints; // size = num_classes
+    std::vector<SoftMix> mix;        // w*h compact sparse top-3 weights
+    std::vector<int> dominant;       // w*h argmax class (or kTransparentLabel)
+
+    float Weight(int c, size_t idx) const { return mix[idx].WeightOf(c); }
 };
 
 // ── Planar Topology (Half-Edge / DCEL) ───────────────────────────────────────
@@ -447,8 +496,13 @@ FitStyle BuildFitStyle(const VectorizerConfig& config);
 
 // Preprocess
 ImageData NormalizeAndAnalyze(const cv::Mat& input, const VectorizerConfig& config);
+int DetectUpscaledPixelArt(const cv::Mat& bgr_or_bgra, int* out_phase_x = nullptr,
+                           int* out_phase_y = nullptr);
 bool DeblockJpeg(const cv::Mat& src_rgba8, cv::Mat& dst_rgba8, int strength_level);
 cv::Mat BilateralSmooth(const cv::Mat& src_rgba8, int passes = 3, double color_sigma = 20.0);
+cv::Mat BilateralSmoothMultiscale(const cv::Mat& src_rgba8, double color_sigma = 20.0,
+                                  bool strong = false);
+cv::Mat DeringJpegChroma(const cv::Mat& src_rgba8);
 std::vector<uint8_t> ComputeOwnColorMask(const cv::Mat& rgba8,
                                          const std::vector<uint8_t>* mask = nullptr);
 cv::Mat NormalizePaperIllumination(const cv::Mat& src_rgba8);
@@ -467,7 +521,9 @@ LabelField QuantizeImage(const ImageData& img, const VectorizerConfig& config,
                          const GradientExtraction* grads, TraceMode resolved_mode);
 void SettleCutEdgesAndBlends(const ImageData& img, LabelField& field,
                              const VectorizerConfig& config, TraceMode resolved_mode);
-void DenoiseRegions(const ImageData& img, LabelField& field, int min_area, bool grayscale);
+void RegularizeLabelsSpatial(const ImageData& img, LabelField& field, TraceMode resolved_mode);
+void DenoiseRegions(const ImageData& img, LabelField& field, int min_area, bool grayscale,
+                    bool contrast_aware = true);
 bool TrySoftUnmix(const ImageData& img, const VectorizerConfig& config, SoftField& out);
 
 // Topology
@@ -476,6 +532,8 @@ PlanarMap BuildCrackPlanarMap(const ImageData& img, const LabelField& field,
 PlanarMap BuildSoftPlanarMap(const ImageData& img, const SoftField& field,
                              const VectorizerConfig& config);
 void AnalyzeAndRefineJunctions(const ImageData& img, PlanarMap& map);
+void RefineFacePaints(const ImageData& img, PlanarMap& map, const VectorizerConfig& config,
+                      TraceMode resolved_mode);
 
 // Geometry
 std::vector<Point> FlattenCubic(const Cubic& c, double tolerance = 0.02);

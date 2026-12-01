@@ -158,8 +158,41 @@ inline bool IsJunctionSafeToOffset(const PlanarMap& map, int jid, int face_id,
     return true;
 }
 
+/// Compute safe T-junction stem continuation displacement for an occluded face `face_id` meeting
+/// an occluder bar `j.occluder_face` strictly painted above it. Moving the junction vertex along
+/// the incoming stem tangent into the opaque occluder seals V-notches with zero visible change.
+inline Vec2 TJunctionContinuationShift(const PlanarMap& map, int jid, int face_id,
+                                       const std::vector<int>& z_rank, double max_offset) {
+    if (jid < 0 || jid >= static_cast<int>(map.junctions.size())) return {0.0, 0.0};
+    const auto& j = map.junctions[static_cast<size_t>(jid)];
+    if (j.on_border || j.occluder_face < 0 || j.occluder_face == face_id || j.t_bar_a < 0 ||
+        j.t_bar_b < 0 || j.incident.size() != 3)
+        return {0.0, 0.0};
+    const auto& occ = map.faces[static_cast<size_t>(j.occluder_face)];
+    if (occ.is_transparent || occ.is_ignored || !IsPaintOpaque(occ.paint)) return {0.0, 0.0};
+    if (z_rank[static_cast<size_t>(j.occluder_face)] <= z_rank[static_cast<size_t>(face_id)])
+        return {0.0, 0.0};
+
+    const double thick = EstimateFaceMinThickness(occ);
+    const double ext   = std::min(max_offset, 0.30 * thick);
+    if (ext < 0.08) return {0.0, 0.0};
+
+    const int stem_idx            = 3 - j.t_bar_a - j.t_bar_b;
+    const auto [stem_cid, is_end] = j.incident[static_cast<size_t>(stem_idx)];
+    const auto& stem_ch           = map.chains[static_cast<size_t>(stem_cid)];
+    if (stem_ch.curves.empty()) return {0.0, 0.0};
+    // Tangent pointing INTO junction j along the T-stem (which continues straight under occluder!)
+    Vec2 dir = is_end ? stem_ch.curves.back().Deriv(1.0) : -stem_ch.curves.front().Deriv(0.0);
+    if (NormSq(dir) < 1e-12) {
+        dir = is_end ? (stem_ch.curves.back().p3 - stem_ch.curves.back().p0)
+                     : (stem_ch.curves.front().p0 - stem_ch.curves.front().p3);
+    }
+    return UnitVec(dir) * ext;
+}
+
 /// Assemble a Ring with selective outward analytic normal offset along arcs shared with higher
-/// opaque faces (`z_rank[other] > z_rank[face_id]`).
+/// opaque faces (`z_rank[other] > z_rank[face_id]`) and clean T-junction continuation under
+/// occluders.
 inline std::vector<Cubic> BuildRingCubicsWithOverlap(const PlanarMap& map, const Ring& ring,
                                                      int face_id, const std::vector<int>& z_rank,
                                                      double max_offset) {
@@ -185,15 +218,45 @@ inline std::vector<Cubic> BuildRingCubicsWithOverlap(const PlanarMap& map, const
             }
         }
 
+        const int j_start = ch.closed ? -1 : (arc.reversed ? ch.end_junction : ch.start_junction);
+        const int j_end   = ch.closed ? -1 : (arc.reversed ? ch.start_junction : ch.end_junction);
+        const Vec2 t_shift_start =
+            ch.closed ? Vec2(0.0, 0.0)
+                      : TJunctionContinuationShift(map, j_start, face_id, z_rank, max_offset);
+        const Vec2 t_shift_end =
+            ch.closed ? Vec2(0.0, 0.0)
+                      : TJunctionContinuationShift(map, j_end, face_id, z_rank, max_offset);
+
         if (do_offset) {
             if (ch.closed) {
                 segs = OffsetOrientedArc(segs, d, false, false);
             } else {
-                const int j_start    = arc.reversed ? ch.end_junction : ch.start_junction;
-                const int j_end      = arc.reversed ? ch.start_junction : ch.end_junction;
                 const bool pin_start = !IsJunctionSafeToOffset(map, j_start, face_id, z_rank);
                 const bool pin_end   = !IsJunctionSafeToOffset(map, j_end, face_id, z_rank);
                 segs                 = OffsetOrientedArc(segs, d, pin_start, pin_end);
+            }
+        }
+
+        // Apply clean T-junction continuation shifts to arc endpoints when tucked under occluder
+        if (NormSq(t_shift_start) > 1e-8 && !segs.empty()) {
+            const bool pin_start =
+                !do_offset || !IsJunctionSafeToOffset(map, j_start, face_id, z_rank);
+            if (pin_start) {
+                segs.front().p0 += t_shift_start;
+                if (segs.front().is_line)
+                    segs.front() = Cubic::MakeLine(segs.front().p0, segs.front().p3);
+                else
+                    segs.front().p1 += t_shift_start;
+            }
+        }
+        if (NormSq(t_shift_end) > 1e-8 && !segs.empty()) {
+            const bool pin_end = !do_offset || !IsJunctionSafeToOffset(map, j_end, face_id, z_rank);
+            if (pin_end) {
+                segs.back().p3 += t_shift_end;
+                if (segs.back().is_line)
+                    segs.back() = Cubic::MakeLine(segs.back().p0, segs.back().p3);
+                else
+                    segs.back().p2 += t_shift_end;
             }
         }
 

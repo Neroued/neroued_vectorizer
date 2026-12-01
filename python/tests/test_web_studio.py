@@ -42,7 +42,7 @@ def test_static_assets_served(client):
 def test_presets_and_samples(client):
     presets = client.get("/api/presets").json()
     assert len(presets["presets"]) == 12
-    assert set(presets["enums"]["methods"]) == {"Abutting", "Overlapping"}
+    assert set(presets["enums"]["methods"]) == {"Auto", "Abutting", "Overlapping"}
 
     samples = client.get("/api/samples").json()["samples"]
     assert len(samples) >= 4

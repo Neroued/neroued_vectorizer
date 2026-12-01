@@ -352,8 +352,15 @@ bool TrySoftUnmix(const ImageData& img, const VectorizerConfig& config, SoftFiel
     const auto subs = BuildSubsets(classes);
 
     std::vector<std::array<double, 4>> pix(n);
-    for (size_t i = 0; i < n; ++i)
-        pix[i] = EncodePremul(img.Pixel(static_cast<int>(i)), use_linear);
+    ParallelChunks(static_cast<size_t>(h), std::max<size_t>(1, 32768 / std::max(w, 1)),
+                   [&](size_t y0, size_t y1) {
+                       for (int y = static_cast<int>(y0); y < static_cast<int>(y1); ++y) {
+                           const size_t ro = static_cast<size_t>(y) * w;
+                           for (int x = 0; x < w; ++x) {
+                               pix[ro + x] = EncodePremul(img.PixelAt(x, y), use_linear);
+                           }
+                       }
+                   });
 
     out.width             = w;
     out.height            = h;
@@ -361,73 +368,110 @@ bool TrySoftUnmix(const ImageData& img, const VectorizerConfig& config, SoftFiel
     out.transparent_class = trans_cls;
     out.linear_blend      = use_linear;
     out.class_paints      = std::move(paints);
-    out.weights.assign(k, std::vector<float>(n, 0.0f));
+    out.mix.assign(n, SoftMix{});
     out.dominant.assign(n, kTransparentLabel);
 
-    std::unordered_map<PxKey, MixResult, PxKeyHash> cache;
     std::vector<int> stands_for(n, -1);
     std::vector<int> pure_cls(n, -1);
-    std::vector<std::pair<int, PxKey>> tied_pixels;
 
-    double unexplained_frac = 0.0;
-    for (size_t i = 0; i < n; ++i) {
-        const auto& p = pix[i];
-        int near_c    = 0;
-        double near2 = 1e18, second2 = 1e18;
-        for (int c = 0; c < k; ++c) {
-            double d2 = 0.0;
-            for (int qch = 0; qch < 4; ++qch)
-                d2 += (p[qch] - classes[c][qch]) * (p[qch] - classes[c][qch]);
-            if (d2 < near2) {
-                second2 = near2;
-                near2   = d2;
-                near_c  = c;
-            } else if (d2 < second2) {
-                second2 = d2;
-            }
-        }
-        if (4.0 * near2 <= second2) stands_for[i] = near_c;
+    // Parallelize per-pixel unmixing across row stripes with thread-local pixel caches.
+    const size_t stripe_rows = std::max<size_t>(1, 16384 / std::max(w, 1));
+    const size_t n_stripes   = (static_cast<size_t>(h) + stripe_rows - 1) / stripe_rows;
+    std::vector<std::vector<std::pair<int, MixResult>>> stripe_tied(n_stripes);
+    std::vector<size_t> stripe_unexplained(n_stripes, 0);
 
-        PxKey key;
-        for (int c = 0; c < 4; ++c)
-            key.q[c] = static_cast<uint16_t>(std::lround(std::clamp(p[c], 0.0, 1.0) * 1024.0));
+    ParallelFor(n_stripes, [&](size_t si) {
+        const int y0 = static_cast<int>(si * stripe_rows);
+        const int y1 = std::min(h, static_cast<int>((si + 1) * stripe_rows));
+        std::unordered_map<PxKey, MixResult, PxKeyHash> local_cache;
+        local_cache.reserve(512);
+        auto& local_tied    = stripe_tied[si];
+        size_t local_unexpl = 0;
 
-        if (std::sqrt(near2) < kPure) {
-            out.weights[near_c][i] = 1.0f;
-            pure_cls[i]            = near_c;
-            if (!InFlatArea(pix, w, h, static_cast<int>(i % w), static_cast<int>(i / w))) {
-                auto [it, ins] = cache.try_emplace(key);
+        for (int y = y0; y < y1; ++y) {
+            const size_t ro = static_cast<size_t>(y) * w;
+            for (int x = 0; x < w; ++x) {
+                const size_t i = ro + x;
+                const auto& p  = pix[i];
+                int near_c     = 0;
+                double near2 = 1e18, second2 = 1e18;
+                for (int c = 0; c < k; ++c) {
+                    double d2 = 0.0;
+                    for (int qch = 0; qch < 4; ++qch)
+                        d2 += (p[qch] - classes[c][qch]) * (p[qch] - classes[c][qch]);
+                    if (d2 < near2) {
+                        second2 = near2;
+                        near2   = d2;
+                        near_c  = c;
+                    } else if (d2 < second2) {
+                        second2 = d2;
+                    }
+                }
+                if (4.0 * near2 <= second2) stands_for[i] = near_c;
+
+                PxKey key;
+                for (int c = 0; c < 4; ++c)
+                    key.q[c] =
+                        static_cast<uint16_t>(std::lround(std::clamp(p[c], 0.0, 1.0) * 1024.0));
+
+                if (std::sqrt(near2) < kPure) {
+                    out.mix[i].SetSingle(near_c);
+                    pure_cls[i] = near_c;
+                    if (!InFlatArea(pix, w, h, x, y)) {
+                        auto [it, ins] = local_cache.try_emplace(key);
+                        if (ins) it->second = SolveBestMixes(p, near_c, near2, subs);
+                        if (!it->second.tied2.empty())
+                            local_tied.emplace_back(static_cast<int>(i), it->second);
+                    }
+                    continue;
+                }
+
+                auto [it, ins] = local_cache.try_emplace(key);
                 if (ins) it->second = SolveBestMixes(p, near_c, near2, subs);
-                if (!it->second.tied2.empty()) tied_pixels.emplace_back(static_cast<int>(i), key);
+                const auto& mr = it->second;
+                if (mr.best.err2 > 0.015) ++local_unexpl;
+                SoftMix sm;
+                sm.n = static_cast<uint8_t>(mr.best.n);
+                for (int a = 0; a < mr.best.n; ++a) {
+                    sm.cls[a] = static_cast<int8_t>(mr.best.cls[a]);
+                    sm.w[a]   = static_cast<float>(mr.best.w[a]);
+                }
+                out.mix[i] = sm;
+                if (!mr.tied2.empty() && !InFlatArea(pix, w, h, x, y)) {
+                    local_tied.emplace_back(static_cast<int>(i), mr);
+                }
             }
-            continue;
         }
+        stripe_unexplained[si] = local_unexpl;
+    });
 
-        auto [it, ins] = cache.try_emplace(key);
-        if (ins) it->second = SolveBestMixes(p, near_c, near2, subs);
-        const auto& mr = it->second;
-        if (mr.best.err2 > 0.015) unexplained_frac += 1.0;
-        for (int a = 0; a < mr.best.n; ++a)
-            out.weights[mr.best.cls[a]][i] = static_cast<float>(mr.best.w[a]);
-        if (!mr.tied2.empty() &&
-            !InFlatArea(pix, w, h, static_cast<int>(i % w), static_cast<int>(i / w))) {
-            tied_pixels.emplace_back(static_cast<int>(i), key);
-        }
+    size_t unexplained_total = 0;
+    size_t total_tied        = 0;
+    for (size_t si = 0; si < n_stripes; ++si) {
+        unexplained_total += stripe_unexplained[si];
+        total_tied += stripe_tied[si].size();
     }
 
     // If auto-routed and too many pixels aren't explained by flat mixes, fall back to Illustration
-    if (config.mode == TraceMode::Auto && unexplained_frac > 0.05 * static_cast<double>(n))
+    if (config.mode == TraceMode::Auto &&
+        static_cast<double>(unexplained_total) > 0.05 * static_cast<double>(n))
         return false;
 
     // Spatial cross-edge ambiguity resolution (eliminates false intermediate-color fringes)
-    if (!tied_pixels.empty()) {
+    if (total_tied > 0) {
         std::vector<int> flat_cls(n, -1);
-        for (size_t i = 0; i < n; ++i) {
-            if (stands_for[i] >= 0 &&
-                InFlatArea(pix, w, h, static_cast<int>(i % w), static_cast<int>(i / w))) {
-                flat_cls[i] = stands_for[i];
-            }
-        }
+        ParallelChunks(static_cast<size_t>(h), std::max<size_t>(1, 32768 / std::max(w, 1)),
+                       [&](size_t y0, size_t y1) {
+                           for (int y = static_cast<int>(y0); y < static_cast<int>(y1); ++y) {
+                               const size_t ro = static_cast<size_t>(y) * w;
+                               for (int x = 0; x < w; ++x) {
+                                   const size_t i = ro + x;
+                                   if (stands_for[i] >= 0 && InFlatArea(pix, w, h, x, y)) {
+                                       flat_cls[i] = stands_for[i];
+                                   }
+                               }
+                           }
+                       });
         // Protect connected pure thin lines (>= kMinLineRun pixels)
         std::vector<int> pure_run_sz(n, 0);
         std::vector<uint8_t> seen(n, 0);
@@ -476,46 +520,51 @@ bool TrySoftUnmix(const ImageData& img, const VectorizerConfig& config, SoftFiel
             return best;
         };
 
-        for (const auto& [idx, key] : tied_pixels) {
-            if (pure_cls[idx] >= 0 && pure_run_sz[idx] >= kMinLineRun) continue;
-            const auto it = cache.find(key);
-            if (it == cache.end()) continue;
-            const auto& mr = it->second;
+        ParallelFor(n_stripes, [&](size_t si) {
+            for (const auto& [idx, mr] : stripe_tied[si]) {
+                if (pure_cls[idx] >= 0 && pure_run_sz[idx] >= kMinLineRun) continue;
 
-            int best_now_d = 0;
-            for (int a = 0; a < mr.best.n; ++a)
-                best_now_d = std::max(best_now_d, flat_dist(idx, mr.best.cls[a]));
+                int best_now_d = 0;
+                for (int a = 0; a < mr.best.n; ++a)
+                    best_now_d = std::max(best_now_d, flat_dist(idx, mr.best.cls[a]));
 
-            const MixWeights* replacement = nullptr;
-            int replacement_d             = best_now_d;
-            for (const auto& cand : mr.tied2) {
-                const int walk_d =
-                    AcrossEdgeWalk(pix, flat_cls, stands_for, w, h, idx, classes, mr.best, cand);
-                if (walk_d < 0) continue;
-                const int fd = std::max(flat_dist(idx, cand.cls[0]), flat_dist(idx, cand.cls[1]));
-                const int d  = std::min(fd, walk_d);
-                if (d < replacement_d) {
-                    replacement_d = d;
-                    replacement   = &cand;
+                const MixWeights* replacement = nullptr;
+                int replacement_d             = best_now_d;
+                for (const auto& cand : mr.tied2) {
+                    const int walk_d = AcrossEdgeWalk(pix, flat_cls, stands_for, w, h, idx, classes,
+                                                      mr.best, cand);
+                    if (walk_d < 0) continue;
+                    const int fd =
+                        std::max(flat_dist(idx, cand.cls[0]), flat_dist(idx, cand.cls[1]));
+                    const int d = std::min(fd, walk_d);
+                    if (d < replacement_d) {
+                        replacement_d = d;
+                        replacement   = &cand;
+                    }
+                }
+                if (replacement) {
+                    SoftMix sm;
+                    sm.n         = 2;
+                    sm.cls[0]    = static_cast<int8_t>(replacement->cls[0]);
+                    sm.cls[1]    = static_cast<int8_t>(replacement->cls[1]);
+                    sm.w[0]      = static_cast<float>(replacement->w[0]);
+                    sm.w[1]      = static_cast<float>(replacement->w[1]);
+                    out.mix[idx] = sm;
                 }
             }
-            if (replacement) {
-                for (int c = 0; c < k; ++c) out.weights[c][idx] = 0.0f;
-                out.weights[replacement->cls[0]][idx] = static_cast<float>(replacement->w[0]);
-                out.weights[replacement->cls[1]][idx] = static_cast<float>(replacement->w[1]);
-            }
-        }
+        });
     }
 
     // Dominant class map & hard-edge (aliased) detection
     size_t boundary_px = 0, blended_px = 0;
     for (size_t i = 0; i < n; ++i) {
-        int best_c   = 0;
-        float best_w = -1.0f;
-        for (int c = 0; c < k; ++c) {
-            if (out.weights[c][i] > best_w) {
-                best_w = out.weights[c][i];
-                best_c = c;
+        const auto& sm = out.mix[i];
+        int best_c     = 0;
+        float best_w   = -1.0f;
+        for (uint8_t a = 0; a < sm.n; ++a) {
+            if (sm.w[a] > best_w) {
+                best_w = sm.w[a];
+                best_c = sm.cls[a];
             }
         }
         out.dominant[i] = (best_c == trans_cls) ? kTransparentLabel : best_c;
@@ -540,14 +589,12 @@ bool TrySoftUnmix(const ImageData& img, const VectorizerConfig& config, SoftFiel
         tmp.paints = out.class_paints;
         tmp.is_rare_label.assign(k, 0);
         tmp.is_gradient_label.assign(k, 0);
-        DenoiseRegions(img, tmp, config.noise_min_area, false);
+        DenoiseRegions(img, tmp, config.noise_min_area, false, false);
         for (size_t i = 0; i < n; ++i) {
             if (tmp.labels[i] != out.dominant[i]) {
                 out.dominant[i] = tmp.labels[i];
                 const int cls   = (tmp.labels[i] == kTransparentLabel) ? trans_cls : tmp.labels[i];
-                if (cls >= 0 && cls < k) {
-                    for (int c = 0; c < k; ++c) out.weights[c][i] = (c == cls) ? 1.0f : 0.0f;
-                }
+                if (cls >= 0 && cls < k) out.mix[i].SetSingle(cls);
             }
         }
     }

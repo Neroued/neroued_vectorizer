@@ -226,8 +226,11 @@ SvgScene ComposeAbutting(const ImageData& img, const PlanarMap& map,
     }
 
     // Optional clipped seam-sealing under-strokes (completely hidden behind exact watertight fills,
-    // eliminates sub-pixel renderer AA background bleed between abutting faces!)
+    // eliminates sub-pixel renderer AA background bleed between abutting faces!).
+    // Merge same-paint interior seam strokes into a single compound <path> per paint to avoid
+    // 10k-50k redundant DOM nodes on complex artwork.
     if (config.seam_strategy == SeamStrategy::ClippedSeamStrokes && scene.shapes.size() > 1) {
+        std::unordered_map<std::string, int> seam_bucket;
         for (const auto& ch : map.chains) {
             if (ch.on_border || ch.curves.empty()) continue;
             const int rf = ch.right_face;
@@ -253,16 +256,30 @@ SvgScene ComposeAbutting(const ImageData& img, const PlanarMap& map,
                 if (axis_int) continue;
             }
 
-            // Paint under-stroke in the bottom face's color so it visually blends with the lower
-            // layer
+            // Paint under-stroke in the bottom face's paint so it blends with the lower layer
             const int bottom_f = (z_rank[rf] < z_rank[lf]) ? rf : lf;
-            SvgShape seam;
-            seam.face_id      = bottom_f;
-            seam.paint        = map.faces[static_cast<size_t>(bottom_f)].paint;
-            seam.is_stroke    = true;
-            seam.stroke_width = 1.25;
-            seam.subpaths.push_back(ch.curves);
-            scene.seam_strokes.push_back(std::move(seam));
+            const auto& paint  = map.faces[static_cast<size_t>(bottom_f)].paint;
+
+            std::string skey;
+            if (paint.IsSolid()) {
+                skey = "S:" + solid_merge_key(paint, 0);
+            } else {
+                skey = "G:" + std::to_string(bottom_f);
+            }
+
+            auto it = seam_bucket.find(skey);
+            if (it != seam_bucket.end()) {
+                scene.seam_strokes[static_cast<size_t>(it->second)].subpaths.push_back(ch.curves);
+            } else {
+                SvgShape seam;
+                seam.face_id      = bottom_f;
+                seam.paint        = paint;
+                seam.is_stroke    = true;
+                seam.stroke_width = 1.25;
+                seam.subpaths.push_back(ch.curves);
+                seam_bucket[skey] = static_cast<int>(scene.seam_strokes.size());
+                scene.seam_strokes.push_back(std::move(seam));
+            }
         }
 
         if (!scene.seam_strokes.empty() && !all_opaque) {

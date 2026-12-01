@@ -85,11 +85,14 @@ struct ColorBox {
     double peak   = 0.0;
 };
 
-int NearestOkLab(const std::vector<Color3>& labs, const Color3& target) {
+int NearestOkLab(const std::vector<Color3>& labs, const Color3& target, double chroma_w = 1.0) {
     int best       = 0;
     double best_d2 = std::numeric_limits<double>::infinity();
     for (size_t i = 0; i < labs.size(); ++i) {
-        const double d2 = OkLabDistSq(labs[i], target);
+        const double dl = labs[i][0] - target[0];
+        const double da = labs[i][1] - target[1];
+        const double db = labs[i][2] - target[2];
+        const double d2 = dl * dl + chroma_w * (da * da + db * db);
         if (d2 < best_d2) {
             best_d2 = d2;
             best    = static_cast<int>(i);
@@ -249,7 +252,7 @@ std::vector<std::array<double, 3>> RefineOkLabLloyd(const std::vector<UsedBin>& 
         std::vector<std::array<double, 3>> sum(centers.size(), {0.0, 0.0, 0.0});
         std::vector<double> cnt(centers.size(), 0.0);
         for (size_t i = 0; i < used.size(); ++i) {
-            const int j = NearestOkLab(c_labs, bin_labs[i]);
+            const int j = NearestOkLab(c_labs, bin_labs[i], 1.4);
             for (int ch = 0; ch < 3; ++ch) sum[j][ch] += used[i].color[ch] * used[i].weight;
             cnt[j] += used[i].weight;
         }
@@ -489,9 +492,10 @@ std::vector<std::array<double, 3>> FindRareSalientColors(
         if (heaviest < 0.5 * weight) continue;
         for (double& m : mean) m /= weight;
         // A rare color lying between two existing colors needs a solid interior (not an AA/JPEG
-        // fringe)
+        // fringe). Under JPEG compression, also reject 1px-thin ringing ribbons with minimal core.
         const bool between = IsBetweenPaletteColors(mean, centers);
         if (between && (suppress_jpeg || inner_cnt[g] < kRareIsland)) continue;
+        if (!allow_single_px && suppress_jpeg && inner_cnt[g] < 2) continue;
         if (suppress_jpeg) {
             const Color3 mlab = Srgb255ToOkLab(mean[0], mean[1], mean[2]);
             double min_d      = 1e9;
@@ -963,10 +967,10 @@ LabelField QuantizeImage(const ImageData& img, const VectorizerConfig& config,
         std::vector<int> lut(1u << 15, 0);
         for (const auto& u : all_u)
             lut[u.bin_id] =
-                NearestOkLab(c_labs, Srgb255ToOkLab(u.color[0], u.color[1], u.color[2]));
+                NearestOkLab(c_labs, Srgb255ToOkLab(u.color[0], u.color[1], u.color[2]), 1.4);
         for (const auto& u : every_u)
             lut[u.bin_id] =
-                NearestOkLab(c_labs, Srgb255ToOkLab(u.color[0], u.color[1], u.color[2]));
+                NearestOkLab(c_labs, Srgb255ToOkLab(u.color[0], u.color[1], u.color[2]), 1.4);
 
         LabelField lf;
         lf.width  = w;

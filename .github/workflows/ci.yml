@@ -67,7 +67,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-14, windows-latest]
+        os: [ubuntu-24.04, macos-14, windows-latest]
 
     steps:
       - uses: actions/checkout@v4
@@ -161,6 +161,22 @@ jobs:
       - name: Test
         run: ctest --test-dir build --build-config Release --output-on-failure
 
+      - name: Verify dependency-free public headers and NV_ENABLE_QUALITY_EVAL=OFF (Linux)
+        if: runner.os == 'Linux'
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          g++ -std=c++20 -fsyntax-only -Iinclude -Wall -Wextra -Werror \
+            -x c++ - <<< '#include <neroued/vectorizer/vectorizer.h>
+                          #include <neroued/vectorizer/logging.h>
+                          #include <neroued/vectorizer/error.h>'
+          cmake -S . -B build-no-eval -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNV_ENABLE_QUALITY_EVAL=OFF \
+            -DNV_BUILD_TESTS=OFF -DNV_BUILD_APPS=ON -DNV_BUILD_PYTHON=OFF
+          cmake --build build-no-eval -j4
+
       - name: ccache stats
         if: always() && runner.os != 'Windows'
         run: ccache -s
@@ -172,7 +188,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-14, windows-latest]
+        os: [ubuntu-24.04, macos-14, windows-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
 
     steps:
@@ -224,7 +240,7 @@ jobs:
 
       - name: Run tests
         run: |
-          pip install pytest numpy
+          pip install pytest numpy pillow
           pytest python/tests -v
         env:
           NV_DLL_DIR: ${{ runner.os == 'Windows' && format('{0}/installed/{1}/bin', env.WIN_VCPKG_ROOT, env.WIN_VCPKG_TRIPLET) || '' }}

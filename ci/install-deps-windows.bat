@@ -3,7 +3,7 @@ setlocal enabledelayedexpansion
 
 REM ── CI dependency installer for Windows ─────────────────────────────────────
 REM
-REM ── OpenCV via vcpkg ────────────────────────────────────────────────────────
+REM ── OpenCV + lcms2 via vcpkg (Release only, full codec parity: PNG/JPEG/WebP/TIFF) ──
 
 if defined VCPKG_INSTALLATION_ROOT (
     set "VCPKG=%VCPKG_INSTALLATION_ROOT%\vcpkg"
@@ -16,8 +16,8 @@ if defined VCPKG_INSTALLATION_ROOT (
     set "VCPKG=C:\vcpkg\vcpkg"
 )
 
-echo Installing OpenCV via vcpkg (Release only, minimal features) ...
-"%VCPKG%" install "opencv4[core,jpeg,png]:x64-windows-release" "lcms:x64-windows-release" --host-triplet=x64-windows-release
+echo Installing OpenCV and lcms2 via vcpkg (Release only, minimal features) ...
+"%VCPKG%" install "opencv4[core,jpeg,png,webp,tiff]:x64-windows-release" "lcms:x64-windows-release" --host-triplet=x64-windows-release
 if errorlevel 1 exit /b 1
 
 echo === Windows dependency installation complete ===

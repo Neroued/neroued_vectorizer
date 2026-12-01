@@ -7,14 +7,14 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "neroued-vectorizer"
 dynamic = ["version"]
-description = "High-quality raster-to-SVG vectorization"
+description = "High-precision raster-to-SVG vectorization engine"
 readme = "README.md"
-license = "GPL-3.0-or-later"
+license = "Apache-2.0"
 requires-python = ">=3.10"
 authors = [{ name = "neroued" }]
-keywords = ["vectorization", "svg", "image-processing", "raster-to-vector"]
+keywords = ["vectorization", "svg", "image-processing", "raster-to-vector", "bezier"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: C++",
@@ -27,6 +27,18 @@ classifiers = [
     "Topic :: Multimedia :: Graphics :: Graphics Conversion",
 ]
 dependencies = ["numpy>=1.21"]
+
+[project.optional-dependencies]
+studio = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "pillow>=10.0",
+]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+    "pillow>=10.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/neroued/neroued_vectorizer"
@@ -57,18 +69,19 @@ local_scheme = "node-and-date"
 [tool.cibuildwheel]
 build = "cp310-* cp311-* cp312-* cp313-* cp314-*"
 skip = "*-win32 *-manylinux_i686 *-musllinux*"
-test-requires = ["pytest", "numpy"]
+test-requires = ["pytest", "numpy", "pillow"]
 test-command = "pytest {project}/python/tests -v"
 environment-pass = ["SETUPTOOLS_SCM_PRETEND_VERSION"]
 
 [tool.cibuildwheel.linux]
 before-all = "bash {project}/ci/install-deps-linux.sh"
 manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
 repair-wheel-command = "LD_LIBRARY_PATH=/usr/local/lib:/usr/local/lib64 auditwheel repair -w {dest_dir} {wheel}"
 
 [tool.cibuildwheel.macos]
 before-all = "bash {project}/ci/install-deps-macos.sh"
-environment = { MACOSX_DEPLOYMENT_TARGET = "14.0" }
+environment = { MACOSX_DEPLOYMENT_TARGET = "14.0", CMAKE_PREFIX_PATH = "/usr/local:/opt/homebrew:/opt/homebrew/opt/jpeg-turbo" }
 test-skip = "*-macosx_x86_64"
 
 [tool.cibuildwheel.windows]

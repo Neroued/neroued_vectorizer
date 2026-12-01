@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>neroued_vectorizer V3 Studio</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ── Top Studio Toolbar ─────────────────────────────────────────── -->
+    <header class="topbar">
+      <div class="topbar-group brand-group">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+            <rect x="2.5" y="2.5" width="19" height="19" rx="5" stroke="#38bdf8" stroke-width="1.8"/>
+            <path d="M6.5 16.5C8.5 9.5 15.5 9.5 17.5 16.5" stroke="#e2e8f0" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="6.5" cy="16.5" r="2" fill="#38bdf8"/>
+            <circle cx="17.5" cy="16.5" r="2" fill="#38bdf8"/>
+            <circle cx="12" cy="8.5" r="1.8" fill="#f59e0b"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title">neroued_vectorizer</span>
+          <span class="brand-badge">V3 Studio</span>
+        </div>
+
+        <div class="divider-v"></div>
+
+        <input id="fileInput" type="file" accept="image/*" hidden />
+        <button id="btnUpload" class="btn btn-primary" title="上传本地图片（也支持拖拽到画布或 Ctrl+V 粘贴）">
+          <span>上传图片</span>
+        </button>
+
+        <select id="sampleSelect" class="select-compact" title="加载内置测试示例图片">
+          <option value="">示例图片…</option>
+        </select>
+      </div>
+
+      <!-- View Mode Switcher -->
+      <div class="topbar-group">
+        <div class="segmented" id="viewModeGroup" role="tablist" aria-label="对比视图模式">
+          <button class="seg-btn active" data-view="side" title="左右同步对比 (快捷键 1)">左右对比</button>
+          <button class="seg-btn" data-view="split" title="卷帘拖动对比 (快捷键 2)">卷帘对比</button>
+          <button class="seg-btn" data-view="original" title="仅查看原图 (快捷键 3)">仅原图</button>
+          <button class="seg-btn" data-view="vector" title="仅查看矢量 SVG (快捷键 4)">仅矢量</button>
+        </div>
+
+        <div class="divider-v"></div>
+
+        <div class="segmented" id="backdropGroup" title="画布背景">
+          <button class="seg-btn active" data-bg="checker" title="透明棋盘格">棋盘</button>
+          <button class="seg-btn" data-bg="dark" title="深色底板">暗底</button>
+          <button class="seg-btn" data-bg="light" title="浅色底板">白底</button>
+        </div>
+
+        <button id="btnWireframe" class="btn btn-ghost" title="切换矢量线框模式查看拓扑结构 (快捷键 O)">
+          线框
+        </button>
+        <button id="btnPixelated" class="btn btn-ghost active" title="放大原图时以清晰像素格点显示">
+          像素格
+        </button>
+      </div>
+
+      <!-- Zoom & Export -->
+      <div class="topbar-group">
+        <div class="zoom-bar">
+          <button id="btnZoomOut" class="icon-btn" title="缩小 (-)">−</button>
+          <button id="btnZoomReset" class="zoom-readout" title="点击切换到 100% / 适应画布">100%</button>
+          <button id="btnZoomIn" class="icon-btn" title="放大 (+)">+</button>
+          <button id="btnFit" class="btn btn-ghost btn-sm" title="适应画布 (快捷键 0)">适应</button>
+          <button id="btnZoom4x" class="btn btn-ghost btn-sm" title="400% 细节检视">4×</button>
+        </div>
+
+        <div class="divider-v"></div>
+
+        <button id="btnCopySvg" class="btn btn-ghost" disabled title="复制 SVG 源码到剪贴板">复制 SVG</button>
+        <button id="btnDownloadSvg" class="btn btn-accent" disabled title="下载矢量 SVG 文件">下载 SVG</button>
+      </div>
+    </header>
+
+    <!-- ── Main Workspace ─────────────────────────────────────────────── -->
+    <div class="workspace">
+      <!-- Left Parameter Sidebar -->
+      <aside class="sidebar">
+        <div class="sidebar-sticky-top">
+          <div class="preset-row">
+            <label for="presetSelect" class="field-label">预设方案</label>
+            <select id="presetSelect" class="select-full"></select>
+          </div>
+          <div class="run-row">
+            <label class="switch-inline" title="调整参数后自动防抖重新矢量化">
+              <input id="autoRunToggle" type="checkbox" checked />
+              <span>实时更新</span>
+            </label>
+            <div class="run-actions">
+              <button id="btnResetParams" class="btn btn-ghost btn-sm" title="恢复当前预设默认值">重置</button>
+              <button id="btnTrace" class="btn btn-primary btn-sm" disabled>
+                <span class="btn-label">立即矢量化</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="sidebar-scroll">
+          <!-- Section 1: Mode & Topology -->
+          <section class="panel-section">
+            <h3 class="section-title">模式与拓扑</h3>
+
+            <div class="field">
+              <label for="cfg_mode" class="field-label">追踪模式 <span class="mono-dim">mode</span></label>
+              <select id="cfg_mode" class="select-full">
+                <option value="Auto">Auto（自动分类）</option>
+                <option value="FlatGraphic">FlatGraphic（扁平图形/亚像素反混合）</option>
+                <option value="Illustration">Illustration（插画/渐变）</option>
+                <option value="Photo">Photo（照片/连续色调）</option>
+                <option value="Grayscale">Grayscale（灰度）</option>
+                <option value="BlackAndWhite">BlackAndWhite（黑白）</option>
+                <option value="LineArt">LineArt（线稿中心线）</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <span class="field-label">组合方式 <span class="mono-dim">method</span></span>
+              <div class="segmented segmented-full" id="methodGroup">
+                <button class="seg-btn active" data-method="Abutting" title="相邻形状严格共享水密边界">水密法 Abutting</button>
+                <button class="seg-btn" data-method="Overlapping" title="外层填实内部不透明孔洞，层次叠放">覆盖叠层 Overlapping</button>
+              </div>
+            </div>
+
+            <div class="field" id="seamField">
+              <label for="cfg_seam_strategy" class="field-label">水密接缝策略 <span class="mono-dim">seam_strategy</span></label>
+              <select id="cfg_seam_strategy" class="select-full">
+                <option value="ClippedSeamStrokes">ClippedSeamStrokes（剪裁接缝描边）</option>
+                <option value="MicroOverlap">MicroOverlap（亚像素微扩）</option>
+                <option value="None">None（纯几何水密）</option>
+              </select>
+            </div>
+          </section>
+
+          <!-- Section 2: Color & Tone -->
+          <section class="panel-section">
+            <h3 class="section-title">色彩与色调</h3>
+
+            <div class="field">
+              <label for="cfg_palette" class="field-label">调色板模式 <span class="mono-dim">palette</span></label>
+              <select id="cfg_palette" class="select-full">
+                <option value="Auto">Auto（自适应）</option>
+                <option value="Limited">Limited（限定色数）</option>
+                <option value="FullTone">FullTone（全色调）</option>
+              </select>
+            </div>
+
+            <div class="field slider-field" id="maxColorsField">
+              <div class="field-head">
+                <label for="cfg_max_colors" class="field-label">目标色数 <span class="mono-dim">max_colors</span></label>
+                <input id="num_max_colors" type="number" class="num-input" min="2" max="256" step="1" value="16" />
+              </div>
+              <input id="cfg_max_colors" type="range" min="2" max="256" step="1" value="16" />
+            </div>
+
+            <div class="field slider-field" id="colorDetailField">
+              <div class="field-head">
+                <label for="cfg_color_detail" class="field-label">色彩细节 <span class="mono-dim">color_detail</span></label>
+                <input id="num_color_detail" type="number" class="num-input" min="0" max="100" step="1" value="85" />
+              </div>
+              <input id="cfg_color_detail" type="range" min="0" max="100" step="1" value="85" />
+            </div>
+
+            <div class="field slider-field" id="thresholdField">
+              <div class="field-head">
+                <label for="cfg_threshold" class="field-label">黑白阈值 <span class="mono-dim">threshold</span></label>
+                <input id="num_threshold" type="number" class="num-input" min="0" max="255" step="1" value="128" />
+              </div>
+              <input id="cfg_threshold" type="range" min="0" max="255" step="1" value="128" />
+            </div>
+          </section>
+
+          <!-- Section 3: Geometry & Denoising -->
+          <section class="panel-section">
+            <h3 class="section-title">曲线几何与去噪</h3>
+
+            <div class="field slider-field">
+              <div class="field-head">
+                <label for="cfg_path_fidelity" class="field-label">路径贴合度 <span class="mono-dim">path_fidelity</span></label>
+                <input id="num_path_fidelity" type="number" class="num-input" min="0" max="100" step="1" value="60" />
+              </div>
+              <input id="cfg_path_fidelity" type="range" min="0" max="100" step="1" value="60" />
+            </div>
+
+            <div class="field slider-field">
+              <div class="field-head">
+                <label for="cfg_corners" class="field-label">锐角敏感度 <span class="mono-dim">corners</span></label>
+                <input id="num_corners" type="number" class="num-input" min="0" max="100" step="1" value="65" />
+              </div>
+              <input id="cfg_corners" type="range" min="0" max="100" step="1" value="65" />
+            </div>
+
+            <div class="field slider-field">
+              <div class="field-head">
+                <label for="cfg_noise_min_area" class="field-label">最小噪点面积 <span class="mono-dim">noise_min_area</span></label>
+                <input id="num_noise_min_area" type="number" class="num-input" min="0" max="200" step="1" value="8" />
+              </div>
+              <input id="cfg_noise_min_area" type="range" min="0" max="200" step="1" value="8" />
+            </div>
+
+            <div class="field slider-field" id="strokeWidthField">
+              <div class="field-head">
+                <label for="cfg_max_stroke_width" class="field-label">最大描边线宽 <span class="mono-dim">max_stroke_width</span></label>
+                <input id="num_max_stroke_width" type="number" class="num-input" min="1" max="32" step="0.5" value="10" />
+              </div>
+              <input id="cfg_max_stroke_width" type="range" min="1" max="32" step="0.5" value="10" />
+            </div>
+          </section>
+
+          <!-- Section 4: Advanced Feature Toggles -->
+          <section class="panel-section">
+            <h3 class="section-title">高级特性开关</h3>
+            <div class="toggle-grid">
+              <label class="toggle-item" title="量化前预提取线性渐变与椭圆径向渐变">
+                <input id="cfg_detect_gradients" type="checkbox" checked />
+                <span>渐变检测 <small>gradients</small></span>
+              </label>
+              <label class="toggle-item" title="识别圆、椭圆、矩形、圆角矩形与正多边形并输出原生图元">
+                <input id="cfg_detect_shapes" type="checkbox" />
+                <span>图元识别 <small>shapes</small></span>
+              </label>
+              <label class="toggle-item" title="吸附直线、圆弧与近水平/垂直线段">
+                <input id="cfg_snap_curves_to_lines" type="checkbox" />
+                <span>直线/正交吸附 <small>snap</small></span>
+              </label>
+              <label class="toggle-item" title="基于解析抗锯齿面积覆盖率精修共享曲线">
+                <input id="cfg_analytic_polish" type="checkbox" checked />
+                <span>解析精修 <small>polish</small></span>
+              </label>
+              <label class="toggle-item" title="输出填充色块路径">
+                <input id="cfg_create_fills" type="checkbox" checked />
+                <span>生成填充 <small>fills</small></span>
+              </label>
+              <label class="toggle-item" title="提取细线条为单路径中心线描边">
+                <input id="cfg_create_strokes" type="checkbox" />
+                <span>中心线描边 <small>strokes</small></span>
+              </label>
+              <label class="toggle-item" title="保留透明边缘、半透明色块与独立透明蒙版">
+                <input id="cfg_preserve_alpha" type="checkbox" checked />
+                <span>保留透明 <small>alpha</small></span>
+              </label>
+              <label class="toggle-item" title="移除贴近画布边缘的背景区域">
+                <input id="cfg_ignore_background" type="checkbox" />
+                <span>忽略背景 <small>ignore_bg</small></span>
+              </label>
+              <label class="toggle-item" title="按包含层级输出语义嵌套 <g> 分组">
+                <input id="cfg_auto_grouping" type="checkbox" checked />
+                <span>语义分组 <small>grouping</small></span>
+              </label>
+              <label class="toggle-item" title="使用 LunaSVG 回渲计算 ΔE 与半尺寸指标（增加少量耗时）">
+                <input id="cfg_compute_quality" type="checkbox" checked />
+                <span>质量评估 <small>ΔE quality</small></span>
+              </label>
+            </div>
+          </section>
+        </div>
+      </aside>
+
+      <!-- Main Canvas Stage + Bottom Telemetry -->
+      <main class="main-area">
+        <div id="canvasHost" class="canvas-host bg-checker view-side">
+          <!-- Empty Dropzone Overlay -->
+          <div id="emptyState" class="empty-state">
+            <div class="empty-card">
+              <div class="empty-icon">
+                <svg viewBox="0 0 48 48" width="44" height="44" fill="none">
+                  <rect x="6" y="8" width="36" height="32" rx="6" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 3"/>
+                  <path d="M16 28L22 21L27 26L31 22L36 28" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                  <circle cx="18" cy="17" r="2.5" fill="#38bdf8"/>
+                </svg>
+              </div>
+              <h2>拖放图片到此处，或点击上传</h2>
+              <p>支持 PNG / JPG / WEBP / BMP / TIFF（含 16 位 PNG、透明通道与 ICC 配置），也支持直接 <kbd>Ctrl+V</kbd> 粘贴剪贴板图片。</p>
+              <div class="empty-actions">
+                <button id="btnEmptyUpload" class="btn btn-primary">选择图片文件</button>
+                <button id="btnLoadDefaultSample" class="btn btn-ghost">载入内置示例</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Drag-Over Highlight -->
+          <div id="dropOverlay" class="drop-overlay hidden">
+            <div class="drop-box">松开鼠标即可上传并矢量化</div>
+          </div>
+
+          <!-- Loading Indicator -->
+          <div id="loadingBadge" class="loading-badge hidden">
+            <span class="spinner"></span>
+            <span>正在矢量化…</span>
+          </div>
+
+          <!-- Side-by-Side / Single Panes -->
+          <div id="paneOriginal" class="viewport-pane">
+            <div class="pane-tag">
+              <span>原图位图</span>
+              <span id="metaOrigInfo" class="pane-sub"></span>
+            </div>
+            <div id="stageOriginal" class="stage-layer">
+              <img id="origImg" class="raster-img pixelated" alt="Original raster" draggable="false" />
+            </div>
+            <div id="crosshairLeft" class="crosshair hidden"></div>
+          </div>
+
+          <div id="paneDivider" class="pane-divider"></div>
+
+          <div id="paneVector" class="viewport-pane">
+            <div class="pane-tag">
+              <span>矢量 SVG</span>
+              <span id="metaVecInfo" class="pane-sub"></span>
+            </div>
+            <div id="stageVector" class="stage-layer svg-stage"></div>
+            <div id="crosshairRight" class="crosshair hidden"></div>
+          </div>
+
+          <!-- Swipe Split Pane (hidden unless view=split) -->
+          <div id="paneSplit" class="viewport-pane split-pane hidden">
+            <div class="pane-tag pane-tag-left">原图位图</div>
+            <div class="pane-tag pane-tag-right">矢量 SVG</div>
+            <div class="split-under">
+              <div id="stageSplitOrig" class="stage-layer">
+                <img id="splitOrigImg" class="raster-img pixelated" alt="Original raster split" draggable="false" />
+              </div>
+            </div>
+            <div id="splitTopClip" class="split-over">
+              <div id="stageSplitVec" class="stage-layer svg-stage"></div>
+            </div>
+            <div id="splitHandle" class="split-handle" style="left: 50%;" title="左右拖动对比原图与矢量">
+              <div class="split-knob">⇄</div>
+            </div>
+          </div>
+
+          <!-- Floating Bottom-Right Cursor & Shortcut HUD -->
+          <div id="canvasHud" class="canvas-hud hidden">
+            <span id="hudCoord">X: — , Y: —</span>
+            <span class="hud-sep">·</span>
+            <span id="hudHint">滚轮缩放 · 拖拽平移 · 双击适应</span>
+          </div>
+        </div>
+
+        <!-- Bottom Telemetry & Inspector Bar -->
+        <footer class="telemetry-bar">
+          <div class="telemetry-row">
+            <div class="kpi-list" id="kpiList">
+              <div class="kpi"><span class="kpi-k">状态</span><span class="kpi-v" id="statStatus">待上传图片</span></div>
+              <div class="kpi"><span class="kpi-k">耗时</span><span class="kpi-v" id="statTime">—</span></div>
+              <div class="kpi"><span class="kpi-k">模式 / 拓扑</span><span class="kpi-v" id="statResolved">—</span></div>
+              <div class="kpi"><span class="kpi-k">填充 / 描边</span><span class="kpi-v" id="statShapes">—</span></div>
+              <div class="kpi"><span class="kpi-k">锚点</span><span class="kpi-v" id="statAnchors">—</span></div>
+              <div class="kpi"><span class="kpi-k">渐变 / 图元</span><span class="kpi-v" id="statGradPrim">—</span></div>
+              <div class="kpi"><span class="kpi-k">SVG 体积</span><span class="kpi-v" id="statSize">—</span></div>
+            </div>
+
+            <div class="telemetry-tabs">
+              <button id="btnToggleCode" class="btn btn-ghost btn-sm">SVG 源码</button>
+            </div>
+          </div>
+
+          <div class="telemetry-row telemetry-subrow">
+            <div class="quality-strip" id="qualityStrip">
+              <span class="sub-label">质量诊断</span>
+              <span class="q-badge" id="qMean">Mean ΔE: —</span>
+              <span class="q-badge" id="qP95">P95 ΔE: —</span>
+              <span class="q-badge" id="qEdge">Edge ΔE: —</span>
+              <span class="q-badge" id="qHalf">Half ΔE: —</span>
+              <span class="q-badge" id="qAlpha">Alpha Err: —</span>
+            </div>
+
+            <div class="palette-strip">
+              <span class="sub-label">调色板 (<span id="paletteCount">0</span>)</span>
+              <div id="paletteSwatches" class="swatches"></div>
+            </div>
+          </div>
+
+          <!-- Expandable SVG Source Inspector -->
+          <div id="codeDrawer" class="code-drawer hidden">
+            <pre id="svgCodeView" class="code-view"></pre>
+          </div>
+        </footer>
+      </main>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -34,7 +34,10 @@ option(NV_ENABLE_QUALITY_EVAL "Build optional LunaSVG quality evaluation" ON)
 
 # ── Dependencies ─────────────────────────────────────────────────────────────
 find_package(Threads REQUIRED)
-find_package(OpenCV 4.5 REQUIRED COMPONENTS core imgproc imgcodecs)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
+if(OpenCV_VERSION VERSION_LESS "4.5")
+    message(FATAL_ERROR "OpenCV >= 4.5 is required (found ${OpenCV_VERSION})")
+endif()
 find_package(ZLIB REQUIRED)
 
 include(FetchContent)

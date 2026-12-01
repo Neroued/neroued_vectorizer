@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive Web Studio server for neroued_vectorizer V3.
+"""Interactive Web Studio server for neroued_vectorizer.
 
 Run directly::
 
@@ -15,18 +15,16 @@ import base64
 import hashlib
 import io
 import math
-import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
 import neroued_vectorizer as nv
 
@@ -34,136 +32,33 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024  # 32 MB safety limit
 MAX_CACHED_IMAGES = 24
 
-# ── Enum <-> String Mappings ─────────────────────────────────────────────────
-
-MODE_MAP: dict[str, nv.TraceMode] = {
-    "Auto": nv.TraceMode.Auto,
-    "FlatGraphic": nv.TraceMode.FlatGraphic,
-    "Illustration": nv.TraceMode.Illustration,
-    "Photo": nv.TraceMode.Photo,
-    "Grayscale": nv.TraceMode.Grayscale,
-    "BlackAndWhite": nv.TraceMode.BlackAndWhite,
-    "LineArt": nv.TraceMode.LineArt,
-}
-MODE_NAME = {v: k for k, v in MODE_MAP.items()}
-
-METHOD_MAP: dict[str, nv.TraceMethod] = {
-    "Auto": nv.TraceMethod.Auto,
-    "Abutting": nv.TraceMethod.Abutting,
-    "Overlapping": nv.TraceMethod.Overlapping,
-}
-METHOD_NAME = {v: k for k, v in METHOD_MAP.items()}
-
-SEAM_MAP: dict[str, nv.SeamStrategy] = {
-    "None": nv.SeamStrategy.None_,
-    "ClippedSeamStrokes": nv.SeamStrategy.ClippedSeamStrokes,
-    "MicroOverlap": nv.SeamStrategy.MicroOverlap,
-}
-SEAM_NAME = {v: k for k, v in SEAM_MAP.items()}
-
-PALETTE_MAP: dict[str, nv.PaletteMode] = {
-    "Auto": nv.PaletteMode.Auto,
-    "Limited": nv.PaletteMode.Limited,
-    "FullTone": nv.PaletteMode.FullTone,
-}
-PALETTE_NAME = {v: k for k, v in PALETTE_MAP.items()}
-
-PRESETS: list[tuple[str, str, nv.TracePreset]] = [
-    ("Auto", "自动（智能分类）", nv.TracePreset.Auto),
-    ("FlatLogo", "扁平 Logo / 图标", nv.TracePreset.FlatLogo),
-    ("Illustration", "矢量插画 / 海报", nv.TracePreset.Illustration),
-    ("HighFidelityPhoto", "高保真照片", nv.TracePreset.HighFidelityPhoto),
-    ("LowFidelityPhoto", "低保真艺术照片", nv.TracePreset.LowFidelityPhoto),
-    ("Colors3", "3 色精简", nv.TracePreset.Colors3),
-    ("Colors6", "6 色精简", nv.TracePreset.Colors6),
-    ("Colors16", "16 色精简", nv.TracePreset.Colors16),
-    ("ShadesOfGray", "灰度层次", nv.TracePreset.ShadesOfGray),
-    ("BlackAndWhiteLogo", "黑白徽标", nv.TracePreset.BlackAndWhiteLogo),
-    ("TechnicalDrawing", "技术制图 / CAD", nv.TracePreset.TechnicalDrawing),
-    ("LineArt", "线稿中心线描边", nv.TracePreset.LineArt),
+PRESET_LABELS: list[tuple[str, str]] = [
+    ("auto", "自动（智能分类）"),
+    ("flat_logo", "扁平 Logo / 图标"),
+    ("illustration", "矢量插画 / 海报"),
+    ("high_fidelity_photo", "高保真照片"),
+    ("low_fidelity_photo", "低保真艺术照片"),
+    ("3_colors", "3 色精简"),
+    ("6_colors", "6 色精简"),
+    ("16_colors", "16 色精简"),
+    ("shades_of_gray", "灰度层次"),
+    ("bw_logo", "黑白徽标"),
+    ("technical_drawing", "技术制图 / CAD"),
+    ("line_art", "线稿中心线描边"),
 ]
 
 
-def config_to_dict(cfg: nv.VectorizerConfig) -> dict[str, Any]:
-    return {
-        "mode": MODE_NAME[cfg.mode],
-        "method": METHOD_NAME[cfg.method],
-        "seam_strategy": SEAM_NAME[cfg.seam_strategy],
-        "palette": PALETTE_NAME[cfg.palette],
-        "max_colors": int(cfg.max_colors),
-        "color_detail": float(cfg.color_detail),
-        "threshold": int(cfg.threshold),
-        "path_fidelity": float(cfg.path_fidelity),
-        "corners": float(cfg.corners),
-        "noise_min_area": int(cfg.noise_min_area),
-        "detect_gradients": bool(cfg.detect_gradients),
-        "detect_shapes": bool(cfg.detect_shapes),
-        "snap_curves_to_lines": bool(cfg.snap_curves_to_lines),
-        "create_fills": bool(cfg.create_fills),
-        "create_strokes": bool(cfg.create_strokes),
-        "max_stroke_width": float(cfg.max_stroke_width),
-        "preserve_alpha": bool(cfg.preserve_alpha),
-        "ignore_background": bool(cfg.ignore_background),
-        "auto_grouping": bool(cfg.auto_grouping),
-        "analytic_polish": bool(cfg.analytic_polish),
-        "refine_face_colors": bool(cfg.refine_face_colors),
-        "max_working_dim": int(cfg.max_working_dim),
-        "max_threads": int(cfg.max_threads),
-        "compute_quality": bool(cfg.compute_quality),
-    }
-
-
-def dict_to_config(data: dict[str, Any]) -> nv.VectorizerConfig:
-    cfg = nv.VectorizerConfig()
-    if "mode" in data:
-        if data["mode"] not in MODE_MAP:
-            raise ValueError(f"Unknown mode: {data['mode']}")
-        cfg.mode = MODE_MAP[data["mode"]]
-    if "method" in data:
-        if data["method"] not in METHOD_MAP:
-            raise ValueError(f"Unknown method: {data['method']}")
-        cfg.method = METHOD_MAP[data["method"]]
-    if "seam_strategy" in data:
-        if data["seam_strategy"] not in SEAM_MAP:
-            raise ValueError(f"Unknown seam_strategy: {data['seam_strategy']}")
-        cfg.seam_strategy = SEAM_MAP[data["seam_strategy"]]
-    if "palette" in data:
-        if data["palette"] not in PALETTE_MAP:
-            raise ValueError(f"Unknown palette: {data['palette']}")
-        cfg.palette = PALETTE_MAP[data["palette"]]
-
-    int_fields = ("max_colors", "threshold", "noise_min_area", "max_working_dim", "max_threads")
-    float_fields = ("color_detail", "path_fidelity", "corners", "max_stroke_width")
-    bool_fields = (
-        "detect_gradients",
-        "detect_shapes",
-        "snap_curves_to_lines",
-        "create_fills",
-        "create_strokes",
-        "preserve_alpha",
-        "ignore_background",
-        "auto_grouping",
-        "analytic_polish",
-        "refine_face_colors",
-        "compute_quality",
-    )
-    for k in int_fields:
-        if k in data:
-            setattr(cfg, k, int(data[k]))
-    for k in float_fields:
-        if k in data:
-            setattr(cfg, k, float(data[k]))
-    for k in bool_fields:
-        if k in data:
-            setattr(cfg, k, bool(data[k]))
-    return cfg
+def _encode_png(img: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 # ── In-Memory Image Cache & Procedural Demo Samples ──────────────────────────
 
 
 class ImageStore:
-    """Thread-safe-enough LRU store keeping raw bytes + browser-safe PNG preview."""
+    """LRU store keeping original raw bytes + EXIF-oriented 8-bit PNG preview."""
 
     def __init__(self, max_items: int = MAX_CACHED_IMAGES) -> None:
         self._items: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -175,58 +70,32 @@ class ImageStore:
         if len(raw_bytes) > MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="图片体积超过 32 MB 限制")
 
-        arr = np.frombuffer(raw_bytes, dtype=np.uint8)
-        mat = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
-        if mat is None or mat.size == 0:
-            # Fallback for formats OpenCV lacks on Linux (e.g., GIF)
-            try:
-                import io
-                from PIL import Image
+        try:
+            with Image.open(io.BytesIO(raw_bytes)) as pil_img:
+                pil_img.seek(0)
+                bit_depth = 16 if pil_img.mode.startswith("I;16") else 8
+                transposed = ImageOps.exif_transpose(pil_img)
+                w, h = transposed.size
+                channels = len(transposed.getbands())
 
-                with Image.open(io.BytesIO(raw_bytes)) as pil_im:
-                    pil_im.seek(0)
-                    rgba = np.array(pil_im.convert("RGBA"), dtype=np.uint8)
-                    mat = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGRA)
-            except Exception:
-                mat = None
-        if mat is None or mat.size == 0:
+                if bit_depth == 16:
+                    arr16 = np.asarray(transposed, dtype=np.uint16)
+                    arr8 = np.clip(np.rint(arr16.astype(np.float32) / 257.0), 0, 255).astype(
+                        np.uint8
+                    )
+                    preview_img = Image.fromarray(arr8)
+                elif transposed.mode in ("RGB", "RGBA", "L", "LA"):
+                    preview_img = transposed
+                else:
+                    has_alpha = "A" in transposed.mode or "transparency" in transposed.info
+                    preview_img = transposed.convert("RGBA" if has_alpha else "RGB")
+                preview_bytes = _encode_png(preview_img)
+        except Exception as exc:
             raise HTTPException(
                 status_code=400, detail="无法解码该图片格式（支持 PNG/JPG/GIF/BMP/WEBP/TIFF）"
-            )
-
-        bit_depth = 16 if mat.dtype == np.uint16 else 8
-        channels = 1 if mat.ndim == 2 else mat.shape[2]
-
-        # Build an EXIF-oriented, browser-displayable 8-bit PNG preview while keeping raw_bytes
-        # untouched for C++ ICC / 16-bit / EXIF loading inside neroued_vectorizer.
-        preview_bytes: bytes | None = None
-        h, w = mat.shape[:2]
-        if bit_depth == 8:
-            try:
-                with Image.open(io.BytesIO(raw_bytes)) as pil_img:
-                    transposed = ImageOps.exif_transpose(pil_img)
-                    w, h = transposed.size
-                    out_buf = io.BytesIO()
-                    transposed.save(out_buf, format="PNG")
-                    preview_bytes = out_buf.getvalue()
-            except Exception:
-                preview_bytes = None
-
-        if preview_bytes is None:
-            preview_mat = mat
-            if preview_mat.dtype == np.uint16:
-                preview_mat = np.clip(
-                    np.rint(preview_mat.astype(np.float32) / 257.0), 0, 255
-                ).astype(np.uint8)
-            elif preview_mat.dtype != np.uint8:
-                preview_mat = np.clip(preview_mat, 0, 255).astype(np.uint8)
-            ok, png_buf = cv2.imencode(".png", preview_mat)
-            if not ok:
-                raise HTTPException(status_code=500, detail="预览图编码失败")
-            preview_bytes = png_buf.tobytes()
+            ) from exc
 
         preview_b64 = base64.b64encode(preview_bytes).decode("ascii")
-
         image_id = hashlib.sha256(raw_bytes).hexdigest()[:16]
         record = {
             "image_id": image_id,
@@ -258,58 +127,70 @@ class ImageStore:
 
 
 def _build_demo_samples() -> dict[str, dict[str, Any]]:
-    """Generate crisp procedural test samples covering logos, gradients, photos, and line art."""
+    """Generate crisp supersampled procedural test samples using Pillow + NumPy."""
     samples: dict[str, dict[str, Any]] = {}
 
     # 1. Nested Geometric Logo (320x320) — showcases Abutting vs Overlapping + primitives
-    logo = np.full((320, 320, 3), (230, 240, 245), dtype=np.uint8)
-    cv2.circle(logo, (160, 160), 128, (95, 58, 30), -1, cv2.LINE_AA)
-    cv2.ellipse(logo, (160, 160), (92, 54), 26, 0, 360, (60, 92, 230), -1, cv2.LINE_AA)
-    tri = np.array([[86, 224], [160, 74], [234, 224]], dtype=np.int32)
-    cv2.fillPoly(logo, [tri], (72, 201, 247), cv2.LINE_AA)
-    cv2.circle(logo, (160, 174), 30, (238, 248, 241), -1, cv2.LINE_AA)
-    cv2.circle(logo, (160, 174), 13, (87, 53, 29), -1, cv2.LINE_AA)
-    _, buf = cv2.imencode(".png", logo)
+    ss = 2
+    s = 320 * ss
+    logo = Image.new("RGB", (s, s), (245, 240, 230))
+    draw = ImageDraw.Draw(logo)
+    c = 160 * ss
+    r1 = 128 * ss
+    draw.ellipse((c - r1, c - r1, c + r1, c + r1), fill=(30, 58, 95))
+    # Rotated ellipse drawn on an RGBA layer and composited cleanly
+    ell_layer = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    ed = ImageDraw.Draw(ell_layer)
+    ed.ellipse((c - 92 * ss, c - 54 * ss, c + 92 * ss, c + 54 * ss), fill=(230, 92, 60, 255))
+    ell_layer = ell_layer.rotate(-26, resample=Image.Resampling.BICUBIC, center=(c, c))
+    logo.paste(ell_layer, (0, 0), ell_layer)
+    draw.polygon([(86 * ss, 224 * ss), (160 * ss, 74 * ss), (234 * ss, 224 * ss)], fill=(247, 201, 72))
+    cy = 174 * ss
+    draw.ellipse((c - 30 * ss, cy - 30 * ss, c + 30 * ss, cy + 30 * ss), fill=(241, 248, 238))
+    draw.ellipse((c - 13 * ss, cy - 13 * ss, c + 13 * ss, cy + 13 * ss), fill=(29, 53, 87))
+    logo = logo.resize((320, 320), Image.Resampling.LANCZOS)
     samples["geometric_logo"] = {
         "id": "geometric_logo",
         "name": "几何嵌套徽标",
         "desc": "对比水密法/覆盖叠层法与图元识别",
-        "preset": "FlatLogo",
+        "preset": "flat_logo",
         "filename": "geometric_logo.png",
-        "bytes": buf.tobytes(),
+        "bytes": _encode_png(logo),
     }
 
-    # 2. Gradient App Icon with Transparent Cutout Corners (256x256 BGRA)
+    # 2. Gradient App Icon with Transparent Cutout Corners (256x256 RGBA)
     h, w = 256, 256
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     t = np.clip((xx + yy) / float(w + h - 2), 0.0, 1.0)
     r = 255.0 * (1.0 - t) + 78.0 * t
     g = 107.0 * (1.0 - t) + 205.0 * t
     b = 107.0 * (1.0 - t) + 196.0 * t
-    # Rounded square SDF alpha mask
     qx = np.abs(xx + 0.5 - 128.0) - (106.0 - 38.0)
     qy = np.abs(yy + 0.5 - 128.0) - (106.0 - 38.0)
     sdf = np.hypot(np.maximum(qx, 0.0), np.maximum(qy, 0.0)) + np.minimum(
         np.maximum(qx, qy), 0.0
     ) - 38.0
     alpha = np.clip(0.5 - sdf, 0.0, 1.0)
-    icon = np.zeros((h, w, 4), dtype=np.uint8)
-    icon[:, :, 0] = np.clip(b, 0, 255).astype(np.uint8)
-    icon[:, :, 1] = np.clip(g, 0, 255).astype(np.uint8)
-    icon[:, :, 2] = np.clip(r, 0, 255).astype(np.uint8)
-    icon[:, :, 3] = np.clip(np.rint(alpha * 255.0), 0, 255).astype(np.uint8)
-    # White badge + play triangle
-    cv2.circle(icon, (128, 128), 54, (255, 255, 255, 255), -1, cv2.LINE_AA)
-    play = np.array([[113, 98], [163, 128], [113, 158]], dtype=np.int32)
-    cv2.fillPoly(icon, [play], (54, 52, 45, 255), cv2.LINE_AA)
-    _, buf = cv2.imencode(".png", icon)
+    icon_arr = np.zeros((h, w, 4), dtype=np.uint8)
+    icon_arr[:, :, 0] = np.clip(r, 0, 255).astype(np.uint8)
+    icon_arr[:, :, 1] = np.clip(g, 0, 255).astype(np.uint8)
+    icon_arr[:, :, 2] = np.clip(b, 0, 255).astype(np.uint8)
+    icon_arr[:, :, 3] = np.clip(np.rint(alpha * 255.0), 0, 255).astype(np.uint8)
+    icon_img = Image.fromarray(icon_arr, mode="RGBA")
+    badge = Image.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(badge)
+    ic = 128 * ss
+    bd.ellipse((ic - 54 * ss, ic - 54 * ss, ic + 54 * ss, ic + 54 * ss), fill=(255, 255, 255, 255))
+    bd.polygon([(113 * ss, 98 * ss), (163 * ss, 128 * ss), (113 * ss, 158 * ss)], fill=(45, 52, 54, 255))
+    badge = badge.resize((w, h), Image.Resampling.LANCZOS)
+    icon_img = Image.alpha_composite(icon_img, badge)
     samples["gradient_icon"] = {
         "id": "gradient_icon",
         "name": "透明渐变图标",
         "desc": "线性渐变预提取 + 抗锯齿透明圆角",
-        "preset": "Illustration",
+        "preset": "illustration",
         "filename": "gradient_icon.png",
-        "bytes": buf.tobytes(),
+        "bytes": _encode_png(icon_img),
     }
 
     # 3. Continuous-Tone Shaded Sunset Landscape (320x240)
@@ -334,36 +215,38 @@ def _build_demo_samples() -> dict[str, dict[str, Any]]:
     sr[m2] = 0.09
     sg[m2] = 0.15
     sb[m2] = 0.21
-    photo = (np.stack([sb, sg, sr], axis=-1) * 255.0).astype(np.uint8)
-    _, buf = cv2.imencode(".png", photo)
+    photo = (np.stack([sr, sg, sb], axis=-1) * 255.0).astype(np.uint8)
     samples["shaded_landscape"] = {
         "id": "shaded_landscape",
         "name": "连续色调风景",
         "desc": "照片级平滑等值面与渐变提取",
-        "preset": "HighFidelityPhoto",
+        "preset": "high_fidelity_photo",
         "filename": "shaded_landscape.png",
-        "bytes": buf.tobytes(),
+        "bytes": _encode_png(Image.fromarray(photo, mode="RGB")),
     }
 
     # 4. Crisp Technical Line Art (320x240)
-    sketch = np.full((240, 320, 3), 255, dtype=np.uint8)
-    cv2.rectangle(sketch, (28, 28), (292, 212), (24, 24, 28), 3, cv2.LINE_AA)
-    cv2.circle(sketch, (115, 120), 54, (24, 24, 28), 3, cv2.LINE_AA)
-    cv2.line(sketch, (115, 50), (115, 190), (24, 24, 28), 2, cv2.LINE_AA)
-    cv2.line(sketch, (45, 120), (185, 120), (24, 24, 28), 2, cv2.LINE_AA)
-    pts = np.array(
-        [[int(180 + t * 1.1), int(120 - 52 * math.sin(t * 0.065))] for t in range(0, 96)],
-        dtype=np.int32,
+    sketch = Image.new("RGB", (320 * ss, 240 * ss), (255, 255, 255))
+    sd = ImageDraw.Draw(sketch)
+    ink = (28, 24, 24)
+    sd.rectangle((28 * ss, 28 * ss, 292 * ss, 212 * ss), outline=ink, width=3 * ss)
+    sd.ellipse(
+        ((115 - 54) * ss, (120 - 54) * ss, (115 + 54) * ss, (120 + 54) * ss),
+        outline=ink,
+        width=3 * ss,
     )
-    cv2.polylines(sketch, [pts], False, (24, 24, 28), 3, cv2.LINE_AA)
-    _, buf = cv2.imencode(".png", sketch)
+    sd.line((115 * ss, 50 * ss, 115 * ss, 190 * ss), fill=ink, width=2 * ss)
+    sd.line((45 * ss, 120 * ss, 185 * ss, 120 * ss), fill=ink, width=2 * ss)
+    pts = [((180 + t * 1.1) * ss, (120 - 52 * math.sin(t * 0.065)) * ss) for t in range(0, 96)]
+    sd.line(pts, fill=ink, width=3 * ss, joint="curve")
+    sketch = sketch.resize((320, 240), Image.Resampling.LANCZOS)
     samples["line_art"] = {
         "id": "line_art",
         "name": "技术线稿图",
         "desc": "中心线提取（LineArt / TechnicalDrawing）",
-        "preset": "LineArt",
+        "preset": "line_art",
         "filename": "line_art.png",
-        "bytes": buf.tobytes(),
+        "bytes": _encode_png(sketch),
     }
 
     return samples
@@ -371,7 +254,7 @@ def _build_demo_samples() -> dict[str, dict[str, Any]]:
 
 # ── FastAPI Application ──────────────────────────────────────────────────────
 
-app = FastAPI(title="neroued_vectorizer V3 Studio", version="3.0")
+app = FastAPI(title="neroued_vectorizer Studio", version=nv.__version__)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 IMAGE_STORE = ImageStore()
@@ -386,18 +269,26 @@ async def index() -> FileResponse:
 @app.get("/api/presets")
 async def get_presets() -> JSONResponse:
     presets = []
-    for key, label, enum_val in PRESETS:
-        cfg = nv.VectorizerConfig.from_preset(enum_val)
-        presets.append({"id": key, "label": label, "config": config_to_dict(cfg)})
+    for key, label in PRESET_LABELS:
+        cfg = nv.VectorizerConfig.from_preset(key)
+        presets.append({"id": key, "label": label, "config": cfg.to_dict()})
     return JSONResponse(
         {
-            "default_config": config_to_dict(nv.VectorizerConfig()),
+            "default_config": nv.VectorizerConfig().to_dict(),
             "presets": presets,
             "enums": {
-                "modes": list(MODE_MAP.keys()),
-                "methods": list(METHOD_MAP.keys()),
-                "seam_strategies": list(SEAM_MAP.keys()),
-                "palettes": list(PALETTE_MAP.keys()),
+                "modes": [
+                    "auto",
+                    "flat_graphic",
+                    "illustration",
+                    "photo",
+                    "grayscale",
+                    "black_and_white",
+                    "line_art",
+                ],
+                "methods": ["auto", "abutting", "overlapping"],
+                "seam_strategies": ["none", "clipped_seam_strokes", "micro_overlap"],
+                "palettes": ["auto", "limited", "full_tone"],
             },
         }
     )
@@ -460,58 +351,59 @@ async def vectorize_endpoint(request: Request) -> JSONResponse:
     rec = IMAGE_STORE.get(image_id)
 
     try:
-        cfg = dict_to_config(body.get("config") or {})
+        cfg = nv.VectorizerConfig.from_dict(body.get("config") or {})
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"参数无效: {exc}") from exc
 
-    def _run() -> tuple[nv.VectorizerResult, float]:
-        t0 = time.perf_counter()
-        res = nv.vectorize(rec["raw_bytes"], cfg)
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        return res, elapsed_ms
-
     try:
-        res, elapsed_ms = await asyncio.to_thread(_run)
+        res = await asyncio.to_thread(nv.vectorize, rec["raw_bytes"], cfg)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"矢量化失败: {exc}") from exc
 
-    palette_hex = []
-    for rgb in res.palette:
-        r8, g8, b8 = rgb.to_rgb255()
-        palette_hex.append(f"#{r8:02x}{g8:02x}{b8:02x}")
-
-    q = res.quality
-    quality = {
-        "computed": bool(q.computed),
-        "mean_delta_e": round(float(q.mean_delta_e), 4),
-        "p95_delta_e": round(float(q.p95_delta_e), 4),
-        "p99_delta_e": round(float(q.p99_delta_e), 4),
-        "max_delta_e": round(float(q.max_delta_e), 4),
-        "edge_delta_e": round(float(q.edge_delta_e), 4),
-        "max_alpha_error": round(float(q.max_alpha_error), 5),
-        "half_scale_mean_delta_e": round(float(q.half_scale_mean_delta_e), 4),
-        "half_scale_p95_delta_e": round(float(q.half_scale_p95_delta_e), 4),
+    summary = res.to_dict()
+    quality = summary.pop("quality") or {
+        "computed": False,
+        "mean_delta_e": 0.0,
+        "p95_delta_e": 0.0,
+        "p99_delta_e": 0.0,
+        "max_delta_e": 0.0,
+        "edge_delta_e": 0.0,
+        "max_alpha_error": 0.0,
+        "half_scale_mean_delta_e": 0.0,
+        "half_scale_p95_delta_e": 0.0,
     }
+    if quality["computed"]:
+        for k in (
+            "mean_delta_e",
+            "p95_delta_e",
+            "p99_delta_e",
+            "max_delta_e",
+            "edge_delta_e",
+            "half_scale_mean_delta_e",
+            "half_scale_p95_delta_e",
+        ):
+            quality[k] = round(float(quality[k]), 4)
+        quality["max_alpha_error"] = round(float(quality["max_alpha_error"]), 5)
 
     return JSONResponse(
         {
-            "svg": res.svg_content,
-            "svg_bytes": len(res.svg_content.encode("utf-8")),
-            "elapsed_ms": round(elapsed_ms, 2),
+            "svg": res.svg,
+            "svg_bytes": summary["svg_bytes"],
+            "elapsed_ms": round(res.elapsed_ms, 2),
             "stats": {
-                "width": res.width,
-                "height": res.height,
-                "resolved_mode": MODE_NAME[res.resolved_mode],
-                "resolved_method": METHOD_NAME[res.resolved_method],
-                "num_shapes": res.num_shapes,
-                "num_strokes": res.num_strokes,
-                "num_anchors": res.num_anchors,
-                "num_regions": res.num_regions,
-                "num_gradients": res.num_gradients,
-                "num_primitives": res.num_primitives,
-                "resolved_num_colors": res.resolved_num_colors,
-                "uses_alpha_mask": res.uses_alpha_mask,
-                "palette": palette_hex,
+                "width": summary["width"],
+                "height": summary["height"],
+                "resolved_mode": summary["resolved_mode"],
+                "resolved_method": summary["resolved_method"],
+                "num_shapes": summary["num_shapes"],
+                "num_strokes": summary["num_strokes"],
+                "num_anchors": summary["num_anchors"],
+                "num_regions": summary["num_regions"],
+                "num_gradients": summary["num_gradients"],
+                "num_primitives": summary["num_primitives"],
+                "resolved_num_colors": summary["resolved_num_colors"],
+                "uses_alpha_mask": summary["uses_alpha_mask"],
+                "palette": summary["palette"],
             },
             "quality": quality,
         }
@@ -519,11 +411,11 @@ async def vectorize_endpoint(request: Request) -> JSONResponse:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="neroued_vectorizer V3 Visual Web Studio")
+    parser = argparse.ArgumentParser(description="neroued_vectorizer Visual Web Studio")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     args = parser.parse_args()
-    print(f"neroued_vectorizer V3 Studio -> http://{args.host}:{args.port}")
+    print(f"neroued_vectorizer Studio -> http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 

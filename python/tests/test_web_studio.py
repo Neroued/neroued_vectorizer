@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import io
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 fastapi = pytest.importorskip("fastapi")
-pytest.importorskip("cv2")
+pil_image = pytest.importorskip("PIL.Image")
+pil_draw = pytest.importorskip("PIL.ImageDraw")
 from fastapi.testclient import TestClient  # noqa: E402
-import cv2  # noqa: E402
 
 
 def _load_studio_app():
@@ -42,7 +42,7 @@ def test_static_assets_served(client):
 def test_presets_and_samples(client):
     presets = client.get("/api/presets").json()
     assert len(presets["presets"]) == 12
-    assert set(presets["enums"]["methods"]) == {"Auto", "Abutting", "Overlapping"}
+    assert set(presets["enums"]["methods"]) == {"auto", "abutting", "overlapping"}
 
     samples = client.get("/api/samples").json()["samples"]
     assert len(samples) >= 4
@@ -54,15 +54,17 @@ def test_presets_and_samples(client):
 
 
 def test_upload_raw_and_json_and_vectorize_both_methods(client):
-    img = np.full((64, 80, 4), (240, 240, 240, 255), dtype=np.uint8)
-    cv2.circle(img, (40, 32), 20, (30, 80, 220, 255), -1, cv2.LINE_AA)
-    ok, buf = cv2.imencode(".png", img)
-    assert ok
+    img = pil_image.new("RGBA", (80, 64), (240, 240, 240, 255))
+    draw = pil_draw.Draw(img)
+    draw.ellipse((20, 12, 60, 52), fill=(220, 80, 30, 255))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
 
     # Raw binary upload
     up = client.post(
         "/api/upload",
-        content=buf.tobytes(),
+        content=png_bytes,
         headers={"Content-Type": "application/octet-stream", "X-Filename": "dot.png"},
     )
     assert up.status_code == 200
@@ -70,13 +72,13 @@ def test_upload_raw_and_json_and_vectorize_both_methods(client):
     assert (meta["width"], meta["height"]) == (80, 64)
 
     # JSON base64 upload gives identical image_id
-    b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+    b64 = base64.b64encode(png_bytes).decode("ascii")
     up2 = client.post("/api/upload", json={"image_b64": b64, "filename": "dot.png"})
     assert up2.status_code == 200
     assert up2.json()["image_id"] == meta["image_id"]
 
-    # Vectorize in both Abutting and Overlapping modes
-    for method in ("Abutting", "Overlapping"):
+    # Vectorize in both abutting and overlapping modes
+    for method in ("abutting", "overlapping"):
         res = client.post(
             "/api/vectorize",
             json={

@@ -110,22 +110,22 @@
             <div class="field">
               <label for="cfg_mode" class="field-label">追踪模式 <span class="mono-dim">mode</span></label>
               <select id="cfg_mode" class="select-full">
-                <option value="Auto">Auto（自动分类）</option>
-                <option value="FlatGraphic">FlatGraphic（扁平图形/亚像素反混合）</option>
-                <option value="Illustration">Illustration（插画/渐变）</option>
-                <option value="Photo">Photo（照片/连续色调）</option>
-                <option value="Grayscale">Grayscale（灰度）</option>
-                <option value="BlackAndWhite">BlackAndWhite（黑白）</option>
-                <option value="LineArt">LineArt（线稿中心线）</option>
+                <option value="auto">Auto（自动分类）</option>
+                <option value="flat_graphic">FlatGraphic（扁平图形/亚像素反混合）</option>
+                <option value="illustration">Illustration（插画/渐变）</option>
+                <option value="photo">Photo（照片/连续色调）</option>
+                <option value="grayscale">Grayscale（灰度）</option>
+                <option value="black_and_white">BlackAndWhite（黑白）</option>
+                <option value="line_art">LineArt（线稿中心线）</option>
               </select>
             </div>
 
             <div class="field">
               <span class="field-label">组合方式 <span class="mono-dim">method</span></span>
               <div class="segmented segmented-full" id="methodGroup">
-                <button class="seg-btn active" data-method="Auto" title="智能选择：插画/照片/图标自动使用覆盖叠层，黑白/线稿使用水密法">自动 Auto</button>
-                <button class="seg-btn" data-method="Abutting" title="相邻形状严格共享水密边界">水密法</button>
-                <button class="seg-btn" data-method="Overlapping" title="外层填实内部不透明孔洞，层次叠放">覆盖叠层</button>
+                <button class="seg-btn active" data-method="auto" title="智能选择：插画/照片/图标自动使用覆盖叠层，黑白/线稿使用水密法">自动 Auto</button>
+                <button class="seg-btn" data-method="abutting" title="相邻形状严格共享水密边界">水密法</button>
+                <button class="seg-btn" data-method="overlapping" title="外层填实内部不透明孔洞，层次叠放">覆盖叠层</button>
               </div>
             </div>
 
@@ -143,9 +143,9 @@
             <div class="field" id="seamField">
               <label for="cfg_seam_strategy" class="field-label">水密接缝策略 <span class="mono-dim">seam_strategy</span></label>
               <select id="cfg_seam_strategy" class="select-full">
-                <option value="ClippedSeamStrokes">ClippedSeamStrokes（剪裁接缝描边）</option>
-                <option value="MicroOverlap">MicroOverlap（亚像素微扩）</option>
-                <option value="None">None（纯几何水密）</option>
+                <option value="clipped_seam_strokes">ClippedSeamStrokes（剪裁接缝描边）</option>
+                <option value="micro_overlap">MicroOverlap（亚像素微扩）</option>
+                <option value="none">None（纯几何水密）</option>
               </select>
             </div>
           </section>
@@ -157,9 +157,9 @@
             <div class="field">
               <label for="cfg_palette" class="field-label">调色板模式 <span class="mono-dim">palette</span></label>
               <select id="cfg_palette" class="select-full">
-                <option value="Auto">Auto（自适应）</option>
-                <option value="Limited">Limited（限定色数）</option>
-                <option value="FullTone">FullTone（全色调）</option>
+                <option value="auto">Auto（自适应）</option>
+                <option value="limited">Limited（限定色数）</option>
+                <option value="full_tone">FullTone（全色调）</option>
               </select>
             </div>
 

@@ -1,6 +1,6 @@
 #include "icc_utils.h"
+#include "detail/log.h"
 #include <neroued/vectorizer/error.h>
-#include <neroued/vectorizer/logging.h>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <zlib.h>
@@ -495,7 +495,7 @@ cv::Mat LoadImageIcc(const uint8_t* data, size_t size) {
     try {
         metadata = ReadMetadata(data, size);
     } catch (const InputError& e) {
-        spdlog::warn("ignoring malformed image ICC/EXIF metadata: {}", e.what());
+        Logger().warn("ignoring malformed image ICC/EXIF metadata: {}", e.what());
     }
 
     cv::Mat image =
@@ -507,8 +507,8 @@ cv::Mat LoadImageIcc(const uint8_t* data, size_t size) {
         try {
             image = ApplyProfile(image, metadata.icc, data, size);
         } catch (const InputError& e) {
-            spdlog::warn("ignoring invalid/unsupported ICC profile (falling back to sRGB): {}",
-                         e.what());
+            Logger().warn("ignoring invalid/unsupported ICC profile (falling back to sRGB): {}",
+                          e.what());
         }
 #else
         throw InputError("this image has an ICC profile; rebuild with lcms2 and libjpeg support");

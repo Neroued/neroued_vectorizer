@@ -1,7 +1,7 @@
 #pragma once
 
 /// \file config.h
-/// \brief Configuration options and presets for the V3 raster-to-SVG vectorization engine.
+/// \brief Configuration options and presets for the raster-to-SVG vectorization engine.
 
 #include <string>
 
@@ -60,7 +60,7 @@ enum class TracePreset {
     LineArt,
 };
 
-/// Complete configuration for the V3 vectorization pipeline.
+/// Complete configuration for the raster-to-SVG vectorization pipeline.
 struct VectorizerConfig {
     // ── Mode & Topology ──────────────────────────────────────────────────────
     TraceMode mode             = TraceMode::Auto;
@@ -99,6 +99,8 @@ struct VectorizerConfig {
     int max_threads      = 0; ///< Worker thread limit: 0 = auto hardware concurrency.
     bool compute_quality = false;   ///< Render final SVG via LunaSVG to populate QualityMetrics.
     int max_anchors      = 2000000; ///< Memory/complexity safety guard on total Bézier anchors.
+
+    bool operator==(const VectorizerConfig&) const = default;
 
     /// Construct a configuration from a built-in preset.
     static VectorizerConfig FromPreset(TracePreset preset);

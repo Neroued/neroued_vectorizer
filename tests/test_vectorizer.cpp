@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <lunasvg.h>
 #include <neroued/vectorizer/error.h>
+#include <neroued/vectorizer/logging.h>
+#include <neroued/vectorizer/opencv.h>
 #include <neroued/vectorizer/vectorizer.h>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -32,7 +34,7 @@ cv::Mat RenderSize(const std::string& svg, int width, int height) {
 }
 
 cv::Mat Render(const VectorizerResult& result, int scale = 1) {
-    return RenderSize(result.svg_content, result.width * scale, result.height * scale);
+    return RenderSize(result.svg, result.width * scale, result.height * scale);
 }
 
 void ExpectNear(const cv::Mat& actual, const cv::Mat& expected, double maximum = 2.0) {
@@ -65,7 +67,7 @@ TEST(Vectorize, TransparentHiddenRgbIsIrrelevant) {
     b(cv::Rect(5, 4, 16, 12)).setTo(cv::Scalar(0, 0, 255, 128));
     const auto first  = Vectorize(a);
     const auto second = Vectorize(b);
-    EXPECT_EQ(first.svg_content, second.svg_content);
+    EXPECT_EQ(first.svg, second.svg);
     const auto rendered = Render(first);
     EXPECT_NEAR(rendered.at<cv::Vec4b>(10, 10)[3], 128, 2);
     EXPECT_EQ(rendered.at<cv::Vec4b>(0, 0)[3], 0);
@@ -83,9 +85,50 @@ TEST(Vectorize, EncodedInputAndSixteenBit) {
     std::vector<uint8_t> png;
     ASSERT_TRUE(cv::imencode(".png", input, png));
     const auto array   = Vectorize(input);
-    const auto encoded = Vectorize(png.data(), png.size());
-    EXPECT_EQ(array.svg_content, encoded.svg_content);
+    const auto encoded = Vectorize(std::span<const uint8_t>(png));
+    EXPECT_EQ(array.svg, encoded.svg);
     EXPECT_NEAR(Render(encoded).at<cv::Vec4b>(4, 4)[3], 128, 1);
+}
+
+TEST(Vectorize, ImageViewFormatsStrideAndMetadata) {
+    // 12x8 RGB8 buffer with 4 bytes of trailing row padding (stride = 12 * 3 + 4 = 40).
+    constexpr int kW = 12, kH = 8;
+    constexpr size_t kStride = kW * 3 + 4;
+    std::vector<uint8_t> buf(kH * kStride, 0);
+    for (int y = 0; y < kH; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            uint8_t* p = buf.data() + y * kStride + x * 3;
+            if (x < kW / 2) {
+                p[0] = 220;
+                p[1] = 40;
+                p[2] = 30;
+            } else {
+                p[0] = 30;
+                p[1] = 90;
+                p[2] = 210;
+            }
+        }
+    }
+    ImageView view{buf.data(), kW, kH, kStride, PixelFormat::Rgb8};
+    const auto res = Vectorize(view);
+    EXPECT_EQ(res.width, kW);
+    EXPECT_EQ(res.height, kH);
+    EXPECT_GE(res.elapsed_ms, 0.0);
+    ASSERT_FALSE(res.palette.empty());
+    EXPECT_EQ(res.palette.front().ToHex().size(), 7u);
+    EXPECT_EQ(res.palette.front().ToHex().front(), '#');
+
+    const cv::Mat rend = Render(res);
+    // Left half is RGB(220, 40, 30) -> BGRA(30, 40, 220, 255).
+    EXPECT_NEAR(rend.at<cv::Vec4b>(4, 2)[2], 220, 3);
+    EXPECT_NEAR(rend.at<cv::Vec4b>(4, 2)[0], 30, 3);
+    // Right half is RGB(30, 90, 210) -> BGRA(210, 90, 30, 255).
+    EXPECT_NEAR(rend.at<cv::Vec4b>(4, 9)[0], 210, 3);
+    EXPECT_NEAR(rend.at<cv::Vec4b>(4, 9)[2], 30, 3);
+
+    EXPECT_EQ(ParseLogLevel("WARN"), LogLevel::Warn);
+    EXPECT_EQ(ParseLogLevel("off"), LogLevel::Off);
+    EXPECT_THROW(ParseLogLevel("invalid_level"), InputError);
 }
 
 TEST(Vectorize, DegenerateDimensionsAndRoi) {
@@ -105,9 +148,10 @@ TEST(Vectorize, RejectsInvalidInputAndConfiguration) {
     EXPECT_THROW(Vectorize(cv::Mat()), InputError);
     EXPECT_THROW(Vectorize(cv::Mat(2, 3, CV_8UC2)), InputError);
     EXPECT_THROW(Vectorize(cv::Mat(2, 3, CV_32FC3)), InputError);
-    EXPECT_THROW(Vectorize(nullptr, 0), std::runtime_error);
-    const uint8_t invalid[] = {1, 2, 3};
-    EXPECT_THROW(Vectorize(invalid, sizeof(invalid)), std::runtime_error);
+    EXPECT_THROW(Vectorize(ImageView{}), InputError);
+    EXPECT_THROW(Vectorize(std::span<const uint8_t>{}), InputError);
+    const std::array<uint8_t, 3> invalid{1, 2, 3};
+    EXPECT_THROW(Vectorize(std::span<const uint8_t>(invalid)), std::runtime_error);
 
     VectorizerConfig cfg;
     cfg.path_fidelity = std::numeric_limits<double>::quiet_NaN();
@@ -132,7 +176,7 @@ TEST(Vectorize, ExifOrientationIsAppliedExactlyOnce) {
                                     42,   0,    8, 0,  0,   0,   1,   0,   0x12, 0x01, 3,   0,
                                     1,    0,    0, 0,  6,   0,   0,   0,   0,    0,    0,   0};
     jpeg.insert(jpeg.begin() + 2, exif.begin(), exif.end());
-    const auto result = Vectorize(jpeg.data(), jpeg.size());
+    const auto result = Vectorize(std::span<const uint8_t>(jpeg));
     EXPECT_EQ(result.width, 7);
     EXPECT_EQ(result.height, 11);
 }
@@ -163,7 +207,7 @@ TEST(Vectorize, PngIccPreservesSixteenBitAlpha) {
     chunk.insert(chunk.end(), payload.begin(), payload.end());
     big32(static_cast<uint32_t>(crc32(0, chunk.data() + 4, static_cast<uInt>(chunk.size() - 4))));
     png.insert(png.begin() + 33, chunk.begin(), chunk.end());
-    const auto actual   = Vectorize(png.data(), png.size());
+    const auto actual   = Vectorize(std::span<const uint8_t>(png));
     const auto expected = Vectorize(input);
     ExpectNear(Render(actual), Render(expected), 1);
     EXPECT_NEAR(Render(actual).at<cv::Vec4b>(4, 4)[3], 128, 1);
@@ -183,7 +227,7 @@ TEST(Vectorize, GifDecodeWithTransparency) {
     };
     VectorizerConfig cfg;
     cfg.noise_min_area = 0;
-    const auto res     = Vectorize(gif.data(), gif.size(), cfg);
+    const auto res     = Vectorize(std::span<const uint8_t>(gif), cfg);
     EXPECT_EQ(res.width, 2);
     EXPECT_EQ(res.height, 2);
     const cv::Mat rend = Render(res);
@@ -205,7 +249,7 @@ TEST(Vectorize, LinearColorAndIndependentAlphaGradients) {
                                          static_cast<uint8_t>(std::lround(50 + 200.0 * y / 47))};
 
     const auto result = Vectorize(input);
-    EXPECT_NE(result.svg_content.find("linearGradient"), std::string::npos);
+    EXPECT_NE(result.svg.find("linearGradient"), std::string::npos);
     EXPECT_TRUE(result.uses_alpha_mask);
     const cv::Mat rend = Render(result);
     EXPECT_NEAR(rend.at<cv::Vec4b>(0, 32)[3], 50, 6);
@@ -223,7 +267,7 @@ TEST(Vectorize, RadialGradientEmitted) {
         }
 
     const auto result = Vectorize(input);
-    EXPECT_NE(result.svg_content.find("radialGradient"), std::string::npos);
+    EXPECT_NE(result.svg.find("radialGradient"), std::string::npos);
 }
 
 TEST(Vectorize, ComplexTranslucentFeatheredPngPreservesMidAlpha) {
@@ -243,9 +287,9 @@ TEST(Vectorize, ComplexTranslucentFeatheredPngPreservesMidAlpha) {
     }
     std::vector<uint8_t> png;
     ASSERT_TRUE(cv::imencode(".png", bgra, png));
-    const auto res = Vectorize(png.data(), png.size());
+    const auto res = Vectorize(std::span<const uint8_t>(png));
     EXPECT_TRUE(res.uses_alpha_mask);
-    EXPECT_NE(res.svg_content.find("<mask id=\"alpha\""), std::string::npos);
+    EXPECT_NE(res.svg.find("<mask id=\"alpha\""), std::string::npos);
 
     const cv::Mat rend = Render(res);
     EXPECT_EQ(rend.at<cv::Vec4b>(2, 2)[3], 0);
@@ -283,8 +327,8 @@ TEST(Vectorize, DiagonalContactsAndFourWayJunctions) {
     cfg.noise_min_area = 0;
     const auto result  = Vectorize(input, cfg);
     ExpectNear(Render(result), input, 3);
-    ExpectNear(RenderSize(result.svg_content, 4, 4),
-               cv::Mat(4, 4, CV_8UC4, cv::Scalar(128, 128, 128, 255)), 4);
+    ExpectNear(RenderSize(result.svg, 4, 4), cv::Mat(4, 4, CV_8UC4, cv::Scalar(128, 128, 128, 255)),
+               4);
 }
 
 TEST(Vectorize, AntiAliasedCircleSubpixelAndPrimitive) {
@@ -302,7 +346,7 @@ TEST(Vectorize, AntiAliasedCircleSubpixelAndPrimitive) {
         }
 
     const auto result = Vectorize(input);
-    EXPECT_NE(result.svg_content.find('C'), std::string::npos);
+    EXPECT_NE(result.svg.find('C'), std::string::npos);
 
     const auto zoom = Render(result, 4);
     double max_disp = 0.0;
@@ -317,7 +361,7 @@ TEST(Vectorize, AntiAliasedCircleSubpixelAndPrimitive) {
     VectorizerConfig logo_cfg = VectorizerConfig::FromPreset(TracePreset::FlatLogo);
     const auto logo_res       = Vectorize(input, logo_cfg);
     EXPECT_GE(logo_res.num_primitives, 1);
-    EXPECT_NE(logo_res.svg_content.find("<circle"), std::string::npos);
+    EXPECT_NE(logo_res.svg.find("<circle"), std::string::npos);
 }
 
 TEST(Vectorize, AbuttingAndOverlappingNestedLogo) {
@@ -343,7 +387,7 @@ TEST(Vectorize, AbuttingAndOverlappingNestedLogo) {
     const auto over_res    = Vectorize(input, over_cfg);
     EXPECT_EQ(over_res.resolved_method, TraceMethod::Overlapping);
     EXPECT_GE(over_res.num_primitives, 2);
-    EXPECT_NE(over_res.svg_content.find("<g>"), std::string::npos);
+    EXPECT_NE(over_res.svg.find("<g>"), std::string::npos);
     EXPECT_NO_THROW(Render(over_res));
 }
 
@@ -378,7 +422,7 @@ TEST(Vectorize, CenterlineLineArtExtraction) {
     EXPECT_EQ(res.resolved_mode, TraceMode::LineArt);
     EXPECT_EQ(res.num_shapes, 0);
     EXPECT_GE(res.num_strokes, 2);
-    EXPECT_NE(res.svg_content.find("stroke-width="), std::string::npos);
+    EXPECT_NE(res.svg.find("stroke-width="), std::string::npos);
 }
 
 TEST(Vectorize, UpscaledPixelArtExactGrid) {
@@ -396,8 +440,8 @@ TEST(Vectorize, UpscaledPixelArtExactGrid) {
     EXPECT_EQ(res.width, 64);
     EXPECT_EQ(res.height, 64);
     ExpectNear(Render(res), up, 2);
-    EXPECT_NE(res.svg_content.find('H'), std::string::npos);
-    EXPECT_NE(res.svg_content.find('V'), std::string::npos);
+    EXPECT_NE(res.svg.find('H'), std::string::npos);
+    EXPECT_NE(res.svg.find('V'), std::string::npos);
 }
 
 TEST(Vectorize, WorkingResolutionCapRescalesViewBox) {
@@ -414,7 +458,7 @@ TEST(Vectorize, WorkingResolutionCapRescalesViewBox) {
     const auto res      = Vectorize(input, cfg);
     EXPECT_EQ(res.width, 160);
     EXPECT_EQ(res.height, 120);
-    EXPECT_NE(res.svg_content.find("viewBox=\"0 0 160 120\""), std::string::npos);
+    EXPECT_NE(res.svg.find("viewBox=\"0 0 160 120\""), std::string::npos);
     const cv::Mat rend = Render(res);
     // Spot-check interior of rescaled circle & rect hit the right coordinates.
     EXPECT_GT(rend.at<cv::Vec4b>(60, 56)[0], 200);  // blue circle (B in BGRA)
@@ -431,7 +475,7 @@ TEST(Vectorize, ConcurrentThreadPoolAndPresetsSmoke) {
         workers.emplace_back([&, i] {
             VectorizerConfig cfg;
             cfg.max_threads = 2;
-            svgs[i]         = Vectorize(img, cfg).svg_content;
+            svgs[i]         = Vectorize(img, cfg).svg;
         });
     }
     for (auto& t : workers) t.join();

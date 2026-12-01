@@ -30,6 +30,7 @@ include(GNUInstallDirs)
 option(NV_BUILD_APPS "Build CLI applications" ON)
 option(NV_BUILD_TESTS "Build unit tests" ON)
 option(NV_BUILD_PYTHON "Build Python bindings (requires pybind11)" OFF)
+option(NV_ENABLE_QUALITY_EVAL "Build optional LunaSVG quality evaluation" ON)
 
 # ── Dependencies ─────────────────────────────────────────────────────────────
 find_package(Threads REQUIRED)
@@ -55,19 +56,23 @@ elseif(NOT TARGET spdlog::spdlog_header_only)
     endif()
 endif()
 
-# Optional quality-evaluation renderer (used only when compute_quality=true and in tests).
-if(NOT TARGET lunasvg::lunasvg)
+# Optional quality-evaluation renderer (used when compute_quality=true and in tests).
+if((NV_ENABLE_QUALITY_EVAL OR NV_BUILD_TESTS) AND NOT TARGET lunasvg::lunasvg)
     set(LUNASVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(LUNASVG_DISABLE_LOAD_SYSTEM_FONTS ON CACHE BOOL "" FORCE)
-    FetchContent_Declare(lunasvg
-        GIT_REPOSITORY https://github.com/sammycage/lunasvg.git
-        GIT_TAG v3.5.0
-        GIT_SHALLOW TRUE)
-    FetchContent_MakeAvailable(lunasvg)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/lunasvg/CMakeLists.txt")
+        add_subdirectory(3rdparty/lunasvg EXCLUDE_FROM_ALL)
+    else()
+        FetchContent_Declare(lunasvg
+            GIT_REPOSITORY https://github.com/sammycage/lunasvg.git
+            GIT_TAG v3.5.0
+            GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(lunasvg)
+    endif()
 endif()
 
 # ── Main library ─────────────────────────────────────────────────────────────
-add_library(neroued_vectorizer STATIC
+set(NV_SOURCES
     src/config.cpp
     src/logging.cpp
     src/vectorizer.cpp
@@ -91,8 +96,13 @@ add_library(neroued_vectorizer STATIC
     src/compose/abutting.cpp
     src/compose/overlapping.cpp
     src/compose/alpha_compose.cpp
-    src/output/write_svg.cpp
-    src/eval/quality.cpp)
+    src/output/write_svg.cpp)
+
+if(NV_ENABLE_QUALITY_EVAL)
+    list(APPEND NV_SOURCES src/eval/quality.cpp)
+endif()
+
+add_library(neroued_vectorizer STATIC ${NV_SOURCES})
 
 add_library(neroued::vectorizer ALIAS neroued_vectorizer)
 
@@ -104,13 +114,16 @@ target_include_directories(neroued_vectorizer
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_link_libraries(neroued_vectorizer
-    PUBLIC
+    PRIVATE
         opencv_core opencv_imgproc opencv_imgcodecs
         spdlog::spdlog_header_only
-    PRIVATE
         Threads::Threads
-        lunasvg::lunasvg
         ZLIB::ZLIB)
+
+if(NV_ENABLE_QUALITY_EVAL)
+    target_compile_definitions(neroued_vectorizer PRIVATE NV_ENABLE_QUALITY_EVAL=1)
+    target_link_libraries(neroued_vectorizer PRIVATE lunasvg::lunasvg)
+endif()
 
 # Optional: lcms2 + libjpeg for ICC color management
 find_library(LCMS2_LIBRARY lcms2)
@@ -150,7 +163,8 @@ if(NV_BUILD_PYTHON)
     find_package(pybind11 CONFIG REQUIRED)
     pybind11_add_module(_core python/bindings.cpp)
     target_link_libraries(_core PRIVATE neroued_vectorizer)
-    target_include_directories(_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_options(_core PRIVATE
+        $<$<PLATFORM_ID:Linux>:-Wl,--exclude-libs,ALL>)
     install(TARGETS _core DESTINATION neroued_vectorizer)
 endif()
 

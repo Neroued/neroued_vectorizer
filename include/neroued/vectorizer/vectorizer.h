@@ -1,41 +1,53 @@
 #pragma once
 
 /// \file vectorizer.h
-/// \brief Public API for raster-to-SVG vectorization.
+/// \brief Dependency-free C++20 public entry points for raster-to-SVG vectorization.
 
 #include <neroued/vectorizer/config.h>
 #include <neroued/vectorizer/result.h>
 
-#include <opencv2/core.hpp>
-
 #include <cstddef>
 #include <cstdint>
-#include <string>
+#include <filesystem>
+#include <span>
 
 namespace neroued::vectorizer {
 
-/// Vectorize a raster image file to SVG.
-///
-/// \param image_path  Path to input image (PNG, JPG, BMP, etc.).
-/// \param config      Pipeline configuration.
-/// \return            Vectorization result with SVG content.
-VectorizerResult Vectorize(const std::string& image_path, const VectorizerConfig& config = {});
+/// Sample layout of an in-memory pixel buffer passed via ImageView.
+enum class PixelFormat {
+    Gray8,
+    Rgb8,
+    Rgba8,
+    Bgr8,
+    Bgra8,
+    Gray16,
+    Rgb16,
+    Rgba16,
+    Bgr16,
+    Bgra16,
+};
 
-/// Vectorize an in-memory image buffer to SVG (ICC-aware).
-///
-/// \param image_data  Pointer to encoded image bytes (JPEG, PNG, etc.).
-/// \param image_size  Number of bytes.
-/// \param config      Pipeline configuration.
-/// \return            Vectorization result with SVG content.
-VectorizerResult Vectorize(const uint8_t* image_data, size_t image_size,
+/// Non-owning view over a 2D raster pixel buffer (row-major, optional custom row stride).
+struct ImageView {
+    const void* data    = nullptr;
+    int width           = 0;
+    int height          = 0;
+    size_t stride_bytes = 0; ///< Bytes per row; 0 means tightly packed.
+    PixelFormat format  = PixelFormat::Rgb8;
+};
+
+/// Vectorize an encoded raster image file on disk (PNG, JPEG, GIF, WebP, BMP, TIFF; ICC & EXIF
+/// aware).
+VectorizerResult Vectorize(const std::filesystem::path& image_path,
                            const VectorizerConfig& config = {});
 
-/// Vectorize a uint8 or uint16 BGR/BGRA/GRAY cv::Mat to SVG.
-///
-/// \param bgr_image   Input image in BGR/BGRA/GRAY format.
-/// \note              Alpha is preserved; RGB under zero alpha has no effect.
-/// \param config      Pipeline configuration.
-/// \return            Vectorization result with SVG content.
-VectorizerResult Vectorize(const cv::Mat& bgr_image, const VectorizerConfig& config = {});
+/// Vectorize an encoded image byte buffer in memory (PNG, JPEG, GIF, WebP, BMP, TIFF; ICC & EXIF
+/// aware).
+VectorizerResult Vectorize(std::span<const uint8_t> encoded_bytes,
+                           const VectorizerConfig& config = {});
+
+/// Vectorize a raw 2D pixel buffer (8-bit or 16-bit Gray / RGB / RGBA / BGR / BGRA).
+/// Alpha is preserved; RGB values where alpha == 0 have no effect.
+VectorizerResult Vectorize(const ImageView& pixels, const VectorizerConfig& config = {});
 
 } // namespace neroued::vectorizer

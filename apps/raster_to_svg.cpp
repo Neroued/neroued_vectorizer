@@ -191,12 +191,12 @@ int main(int argc, char** argv) {
             output = path.string();
         }
 
-        InitLogging(ParseLogLevel(level));
-        const auto result = Vectorize(input, config);
+        SetLogLevel(ParseLogLevel(level));
+        const auto result = Vectorize(std::filesystem::path(input), config);
 
         std::ofstream file(output, std::ios::binary);
         if (!file) throw std::runtime_error("cannot open output: " + output);
-        file << result.svg_content;
+        file << result.svg;
         file.close();
         if (!file) throw std::runtime_error("failed to write output: " + output);
 

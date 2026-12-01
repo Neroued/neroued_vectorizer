@@ -3,7 +3,6 @@
 /// \file color_space.h
 /// \brief Fast perceptual color conversions (sRGB, linear RGB, OKLab x 100, Rec.601 luma).
 
-#include <neroued/vectorizer/color.h>
 #include <opencv2/core.hpp>
 
 #include <algorithm>

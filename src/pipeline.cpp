@@ -4,10 +4,10 @@
 #include "detail/types.h"
 
 #include <neroued/vectorizer/error.h>
-#include <neroued/vectorizer/logging.h>
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <set>
 #include <vector>
@@ -322,15 +322,38 @@ void PopulateResultStats(const SvgScene& scene, int num_regions, VectorizerResul
     res.resolved_num_colors = static_cast<int>(unique_srgb.size());
     res.palette.reserve(unique_srgb.size());
     for (const auto& c : unique_srgb) {
-        res.palette.emplace_back(::neroued::vectorizer::SrgbToLinear(static_cast<float>(c[0])),
-                                 ::neroued::vectorizer::SrgbToLinear(static_cast<float>(c[1])),
-                                 ::neroued::vectorizer::SrgbToLinear(static_cast<float>(c[2])));
+        res.palette.push_back({
+            static_cast<uint8_t>(
+                std::clamp<int>(static_cast<int>(std::lround(c[0] * 255.0)), 0, 255)),
+            static_cast<uint8_t>(
+                std::clamp<int>(static_cast<int>(std::lround(c[1] * 255.0)), 0, 255)),
+            static_cast<uint8_t>(
+                std::clamp<int>(static_cast<int>(std::lround(c[2] * 255.0)), 0, 255)),
+        });
     }
+}
+
+QualityMetrics MaybeEvaluateQuality(const ImageData& ref, const std::string& svg) {
+#ifdef NV_ENABLE_QUALITY_EVAL
+    return EvaluateSvgQuality(ref, svg);
+#else
+    (void)ref;
+    (void)svg;
+    throw InputError("quality evaluation (LunaSVG) was disabled at build time");
+#endif
 }
 
 } // namespace
 
 VectorizerResult RunPipeline(const cv::Mat& input, const VectorizerConfig& config) {
+    const auto t_start = std::chrono::steady_clock::now();
+    auto finish        = [&](VectorizerResult&& r) -> VectorizerResult {
+        r.elapsed_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start)
+                .count();
+        return std::move(r);
+    };
+
     ValidateConfig(config);
     ScopedMaxThreads thread_guard(config.max_threads);
     if (input.empty()) throw InputError("image must not be empty");
@@ -431,13 +454,12 @@ VectorizerResult RunPipeline(const cv::Mat& input, const VectorizerConfig& confi
         empty_scene.width  = orig_w;
         empty_scene.height = orig_h;
         empty_scene.empty  = true;
-        res.svg_content    = WriteSvg(empty_scene);
+        res.svg            = WriteSvg(empty_scene);
         if (config.compute_quality) {
-            res.quality = EvaluateSvgQuality(
-                work_scaled ? BuildQualityRefImage(input, config.preserve_alpha) : img,
-                res.svg_content);
+            res.quality = MaybeEvaluateQuality(
+                work_scaled ? BuildQualityRefImage(input, config.preserve_alpha) : img, res.svg);
         }
-        return res;
+        return finish(std::move(res));
     }
 
     // Uniform solid color fast path (e.g. solid swatch or solid RGB + alpha gradient!)
@@ -445,14 +467,14 @@ VectorizerResult RunPipeline(const cv::Mat& input, const VectorizerConfig& confi
         SvgScene solid_scene;
         if (!config.create_strokes && TryUniformSolidScene(img, config, solid_scene)) {
             if (work_scaled) RescaleScene(solid_scene, orig_w, orig_h);
-            res.svg_content = WriteSvg(solid_scene);
+            res.svg = WriteSvg(solid_scene);
             PopulateResultStats(solid_scene, solid_scene.empty ? 0 : 1, res);
             if (config.compute_quality) {
-                res.quality = EvaluateSvgQuality(
+                res.quality = MaybeEvaluateQuality(
                     work_scaled ? BuildQualityRefImage(input, config.preserve_alpha) : img,
-                    res.svg_content);
+                    res.svg);
             }
-            return res;
+            return finish(std::move(res));
         }
     }
 
@@ -604,16 +626,15 @@ VectorizerResult RunPipeline(const cv::Mat& input, const VectorizerConfig& confi
     if (work_scaled) { RescaleScene(scene, orig_w, orig_h); }
 
     // Stage 6: Serialize SVG & Optional Diagnostics
-    res.svg_content = WriteSvg(scene);
+    res.svg = WriteSvg(scene);
     PopulateResultStats(scene, num_regions, res);
 
     if (config.compute_quality) {
-        res.quality = EvaluateSvgQuality(
-            work_scaled ? BuildQualityRefImage(input, config.preserve_alpha) : img,
-            res.svg_content);
+        res.quality = MaybeEvaluateQuality(
+            work_scaled ? BuildQualityRefImage(input, config.preserve_alpha) : img, res.svg);
     }
 
-    return res;
+    return finish(std::move(res));
 }
 
 } // namespace neroued::vectorizer::detail

@@ -178,20 +178,20 @@
 
   function updateControlRelevance() {
     const c = state.config;
-    $("seamField").classList.toggle("dimmed", c.method !== "Abutting");
+    $("seamField").classList.toggle("dimmed", c.method !== "abutting");
     $("thresholdField").classList.toggle(
       "dimmed",
-      c.mode !== "BlackAndWhite" && c.mode !== "LineArt"
+      c.mode !== "black_and_white" && c.mode !== "line_art"
     );
     $("strokeWidthField").classList.toggle(
       "dimmed",
-      !c.create_strokes && c.mode !== "LineArt"
+      !c.create_strokes && c.mode !== "line_art"
     );
     $("maxColorsField").classList.toggle(
       "dimmed",
-      c.palette !== "Limited" && c.mode !== "Grayscale"
+      c.palette !== "limited" && c.mode !== "grayscale"
     );
-    $("colorDetailField").classList.toggle("dimmed", c.palette === "Limited");
+    $("colorDetailField").classList.toggle("dimmed", c.palette === "limited");
   }
 
   function onParamChanged(immediate = false) {
@@ -797,7 +797,7 @@
         opt.textContent = `${p.id} — ${p.label}`;
         dom.presetSelect.appendChild(opt);
       }
-      dom.presetSelect.value = "Auto";
+      dom.presetSelect.value = "auto";
       applyConfigToUi({ ...state.defaultConfig, compute_quality: true });
 
       for (const s of sampleRes.samples) {

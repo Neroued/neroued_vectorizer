@@ -1,17 +1,25 @@
 #pragma once
 
 /// \file logging.h
-/// \brief Logging initialization utilities.
+/// \brief Library-scoped logging configuration without exposing third-party logger headers.
 
-#include <spdlog/spdlog.h>
-
-#include <algorithm>
-#include <string>
+#include <string_view>
 
 namespace neroued::vectorizer {
 
-void InitLogging(spdlog::level::level_enum level = spdlog::level::info);
+enum class LogLevel {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Off,
+};
 
-spdlog::level::level_enum ParseLogLevel(const std::string& str);
+/// Configure verbosity for the internal neroued_vectorizer logger.
+void SetLogLevel(LogLevel level);
+
+/// Parse a case-insensitive log level string ("trace", "debug", "info", "warn", "error", "off").
+LogLevel ParseLogLevel(std::string_view level);
 
 } // namespace neroued::vectorizer

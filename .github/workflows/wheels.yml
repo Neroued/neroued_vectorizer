@@ -22,7 +22,7 @@ jobs:
             arch: aarch64
             cibw_build: "cp310-* cp311-* cp312-* cp313-* cp314-*"
             id: linux-aarch64
-          - os: macos-14
+          - os: macos-15
             arch: arm64
             cibw_build: "cp310-* cp311-* cp312-* cp313-* cp314-*"
             id: macos-arm64

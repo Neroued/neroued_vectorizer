@@ -14,6 +14,7 @@
     sizeBytes: 0,
     previewUrl: "",
     svg: "",
+    svgRev: 0,
     presets: {},
     defaultConfig: {},
     config: {},
@@ -322,6 +323,30 @@
     applyCamera();
   }
 
+  function mountVectorSvg() {
+    const target = state.viewMode === "split" ? dom.stageSplitVec : dom.stageVector;
+    const other = state.viewMode === "split" ? dom.stageVector : dom.stageSplitVec;
+    if (!state.svg) {
+      target.innerHTML = "";
+      other.innerHTML = "";
+      return;
+    }
+    const rev = String(state.svgRev);
+    const existing = target.firstElementChild || other.firstElementChild;
+    if (existing && existing.dataset.svgRev === rev) {
+      if (existing.parentElement !== target) {
+        other.innerHTML = "";
+        target.replaceChildren(existing);
+      }
+      return;
+    }
+    other.innerHTML = "";
+    target.innerHTML = state.svg;
+    if (target.firstElementChild) {
+      target.firstElementChild.dataset.svgRev = rev;
+    }
+  }
+
   function setViewMode(mode) {
     state.viewMode = mode;
     document.querySelectorAll("#viewModeGroup .seg-btn").forEach((b) => {
@@ -332,6 +357,7 @@
     dom.paneDivider.classList.toggle("hidden", mode !== "side");
     dom.paneVector.classList.toggle("hidden", mode === "split" || mode === "original");
     dom.paneSplit.classList.toggle("hidden", mode !== "split");
+    mountVectorSvg();
     dom.crosshairLeft.classList.add("hidden");
     dom.crosshairRight.classList.add("hidden");
     if (mode === "split") setSplitPct(state.splitPct);
@@ -681,8 +707,8 @@
       if (ctrl.signal.aborted) return;
 
       state.svg = data.svg;
-      dom.stageVector.innerHTML = data.svg;
-      dom.stageSplitVec.innerHTML = data.svg;
+      state.svgRev += 1;
+      mountVectorSvg();
       dom.svgCodeView.textContent = data.svg;
 
       const s = data.stats;

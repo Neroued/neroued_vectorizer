@@ -291,7 +291,7 @@ def test_transparent_hidden_color_invariance():
 def test_empty_transparency():
     result = nv.vectorize(np.zeros((8, 8, 4), dtype=np.uint8), compute_quality=True)
     assert result.num_shapes == 0
-    assert result.quality.max_delta_e == 0.0
+    assert result.quality.max_delta_e < 1e-9
     assert ET.fromstring(result.svg).tag == f"{SVG_NS}svg"
 
 

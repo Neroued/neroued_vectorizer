@@ -7,7 +7,7 @@ set -euo pipefail
 # system libjpeg-turbo and zlib shared with ICC loader) with hidden symbol visibility
 # so the resulting Python wheel has zero OpenCV shared-library symbol conflicts.
 
-OPENCV_VER="4.9.0"
+OPENCV_VER="4.14.0"
 
 yum install -y epel-release || true
 yum config-manager --set-enabled powertools 2>/dev/null \
@@ -49,6 +49,7 @@ install_opencv_static() {
         -DWITH_OPENJPEG=OFF \
         -DWITH_IPP=OFF \
         -DWITH_ITT=OFF \
+        -DWITH_KLEIDICV=OFF \
         -DWITH_TBB=OFF \
         -DWITH_OPENMP=OFF \
         -DWITH_FFMPEG=OFF \

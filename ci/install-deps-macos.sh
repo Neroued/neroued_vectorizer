@@ -7,7 +7,7 @@ set -euo pipefail
 # Homebrew jpeg-turbo and system zlib shared with ICC loader) instead of `brew install opencv`
 # to avoid pulling ffmpeg/vtk/openexr/tesseract into repaired wheels.
 
-OPENCV_VER="4.9.0"
+OPENCV_VER="4.14.0"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 
 brew install cmake ninja little-cms2 jpeg-turbo
@@ -50,6 +50,7 @@ cmake -S "opencv-${OPENCV_VER}" -B opencv-build -G Ninja \
     -DWITH_OPENJPEG=OFF \
     -DWITH_IPP=OFF \
     -DWITH_ITT=OFF \
+    -DWITH_KLEIDICV=OFF \
     -DWITH_TBB=OFF \
     -DWITH_OPENMP=OFF \
     -DWITH_FFMPEG=OFF \

@@ -52,7 +52,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:/vcpkg/installed
-          key: vcpkg-win-${{ hashFiles('ci/install-deps-windows.bat', 'ci/potrace-CMakeLists.txt') }}
+          key: vcpkg-win-${{ hashFiles('ci/install-deps-windows.bat') }}
           restore-keys: vcpkg-win-
 
       - uses: pypa/cibuildwheel@v3.4.0

@@ -4,36 +4,33 @@
 
 ## 当前阶段
 
-项目正在为算法重写整理结构。当前 C++ 核心仍包含 V1 和 V2，默认使用 V1；是否保留两种模式由后续设计决定。
+已完成 V3 矢量化引擎重写：支持**水密法（Abutting）**与**覆盖叠层法（Overlapping）**两种拓扑组合模式、连续多类亚像素反混合、线性/椭圆径向渐变预提取、半边平面拓扑与 T 型交点物理遮挡分析、全局 DP 最优三次贝塞尔拟合、解析抗锯齿面积精修、几何图元识别与中心线提取。旧管线、Potrace 与 Clipper2 依赖已移除。
 
-重写目标是默认参数下获得良好结果。现有算法、配置参数和发布版本不构成新算法必须继承的设计约束。结构清理与算法行为变更分开进行。
+质量检查分别评估原尺寸色差（`mean/p95/p99/edge ΔE`）、半尺寸一致性、4× 放大真实几何位移、锚点复杂度、接缝/透明度误差与运行耗时，不以单一分数代替全面验收。
 
 ## 模块导航
 
 | 路径 | 职责 |
 |---|---|
-| `include/neroued/vectorizer/` | 公共 API、配置、结果、颜色与错误类型 |
-| `src/vectorizer.cpp`、`src/pipeline.h` | 输入入口与管线公共接口 |
-| `src/pipeline.cpp`、`src/pipeline_v2.cpp` | 当前 V1、V2 流程编排 |
-| `src/preprocess/` | 缩放与平滑 |
-| `src/segment/`、`src/quantize/` | 颜色分割、量化、区域处理 |
-| `src/boundary/`、`src/contour/` | 边界图、轮廓装配与薄线处理 |
-| `src/curve/` | 贝塞尔曲线、拟合与路径优化 |
-| `src/stacking/` | 形状排序与遮挡区域扩展 |
-| `src/trace/` | Potrace、拓扑处理与覆盖修补 |
-| `src/output/` | 形状合并与 SVG 写出 |
-| `src/detail/` | 内部图像、ICC 和形状类型工具 |
-| `python/bindings.cpp` | pybind11 绑定 |
-| `python/neroued_vectorizer/` | Python 包与 `_core.pyi` 类型桩 |
-| `apps/raster_to_svg.cpp` | 矢量化 CLI |
-| `tests/test_vectorizer.cpp`、`python/tests/test_vectorize.py` | 公共输入输出接口测试 |
-| `ci/`、`.github/workflows/`、`pyproject.toml` | 依赖构建、CI、Python 打包与发布 |
+| `include/neroued/vectorizer/` | 公共入口、V3 模式/拓扑/预设配置、结果与可选质量诊断 |
+| `src/config.cpp`、`src/vectorizer.cpp`、`src/pipeline.cpp` | 12 种预设映射、输入分发、多轨管线调度 |
+| `src/detail/types.h`、`color_space.h`、`thread_pool.h`、`svg_number.h` | 统一内部几何/拓扑/场景模型、OKLab/sRGB LUT、C++20 线程池 |
+| `src/detail/icc_utils.*` | JPEG/PNG ICC、EXIF 方向与 16 位加载 |
+| `src/preprocess/` | `deblock.cpp`（JPEG 8×8 去块）、`denoise_filter.cpp`（双边滤波/纯色掩码/纸面光照归一）、`normalize.cpp`（规范化与连续色调分类） |
+| `src/paint/` | `gradient_detect.cpp`（线性/椭圆径向渐变预提取）、`quantize.cpp`（OKLab-Otsu/Lloyd/稀有色/B&W）、`edge_settle.cpp`（混色归位与去噪）、`soft_unmix.cpp`（Track A 连续亚像素反混合） |
+| `src/topology/` | `planar_builder.cpp`（精确半边 DCEL 与包含树）、`subpixel_crack.cpp`（对称亚像素边缘定位与 B 样条等值面）、`junctions.cpp`（T 型交点物理遮挡投票与 2D 楔形精修） |
+| `src/geometry/` | `dp_bezier.cpp`（全局 DP 最优三次贝塞尔、模糊角恢复与局部非交叉恢复）、`primitives.cpp`（几何图元识别与生成）、`analytic_polish.cpp`（解析像素面积覆盖率 LM 精修）、`centerline.cpp`（Meijster EDT + Guo-Hall 中心线提取） |
+| `src/compose/` | `compose_util.h`、`abutting.cpp`（水密法 + 剪裁接缝描边 + 同色合并）、`overlapping.cpp`（覆盖叠层法 + 安全去孔 + T 交点排序 + 限幅法向微扩）、`alpha_compose.cpp`（独立渐变/复杂透明蒙版） |
+| `src/output/write_svg.cpp`、`src/eval/quality.cpp` | 标准 SVG 写出（原生图元、嵌套 `<g>`、渐变与 `<mask>`）、可选 LunaSVG 诊断 |
+| `python/`、`apps/`、`web/` | pybind11 Python 绑定与类型桩、CLI 工具 `raster_to_svg`、FastAPI 可视化调试面板 |
+| `tests/`、`python/tests/` | 几何、颜色、透明度、水密/叠层、图元、中心线、ICC/EXIF 与基准测试 |
+| `ci/`、`.github/workflows/`、`pyproject.toml` | 构建、跨平台检查与 wheel 发布 |
 
 ## 实现约束
 
 - C++20；公共命名空间为 `neroued::vectorizer`，内部实现为 `neroued::vectorizer::detail`。
 - 公共头文件使用 `<neroued/vectorizer/xxx.h>`，内部头文件使用相对于 `src/` 的引用。
-- 内部实现细节放在 `src/`，复用现有工具函数。
+- 严格遵守跨平台 C++20（不使用 `M_PI`、`constexpr std::pow`、VLA、GCC 扩展或 OpenMP 3+）。
 - 修改的 C++ 文件执行 `clang-format -i <files>`，遵循仓库 `.clang-format`。
 - 公共接口、配置、依赖或构建变化，同步 README；Python 接口变化同步类型桩。
 - 增删源文件时同步 CMake 和本文件的模块导航。
@@ -42,14 +39,10 @@
 ## 验证
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNV_BUILD_TESTS=ON -DNV_BUILD_APPS=ON -DNV_BUILD_PYTHON=OFF
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 
-python -m pip install .
+python -m pip install . --config-settings=build-dir=build
 python -m pytest python/tests -q
 ```
-
-当前测试只验证公共输入输出，不代表图像质量或几何正确性已经通过验收。算法变更需要针对受影响的可见行为和几何性质选择检查，例如透明度、孔洞、薄线和边界关系。
-
-默认效果使用统一默认配置检查；逐图调参的结果单独报告。质量、耗时、峰值内存和 SVG 复杂度分别记录，保留能解释结论的证据。测试输入与检查规模由实际需求决定。

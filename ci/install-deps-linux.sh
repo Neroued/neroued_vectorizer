@@ -5,9 +5,8 @@ set -euo pipefail
 #
 # Dependency versions — keep in sync with install-deps-windows.bat
 OPENCV_VER="4.9.0"
-POTRACE_VER="1.16"
 
-yum install -y cmake gcc gcc-c++ make git curl
+yum install -y cmake gcc gcc-c++ make git curl lcms2-devel libjpeg-turbo-devel zlib-devel
 
 # ── OpenCV ────────────────────────────────────────────────────────────────────
 install_opencv_from_source() {
@@ -42,22 +41,5 @@ yum config-manager --set-enabled powertools 2>/dev/null \
     || true
 
 install_opencv_from_source
-
-# ── Potrace ───────────────────────────────────────────────────────────────────
-install_potrace_from_source() {
-    echo "Building potrace ${POTRACE_VER} from source ..."
-    cd /tmp
-    curl -L -o potrace.tar.gz \
-        "https://potrace.sourceforge.net/download/${POTRACE_VER}/potrace-${POTRACE_VER}.tar.gz"
-    tar xzf potrace.tar.gz
-    cd "potrace-${POTRACE_VER}"
-    ./configure --with-libpotrace --prefix=/usr/local
-    make -j"$(nproc)"
-    make install
-    ldconfig
-    rm -rf /tmp/potrace*
-}
-
-install_potrace_from_source
 
 echo "=== Linux dependency installation complete ==="

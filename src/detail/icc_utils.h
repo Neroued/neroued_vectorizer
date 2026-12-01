@@ -1,8 +1,7 @@
 /// \file detail/icc_utils.h
 /// \brief ICC color profile extraction and conversion using lcms2.
 ///
-/// Handles CMYK JPEGs and non-sRGB color profiles by extracting the embedded
-/// ICC profile and converting pixel data to sRGB using Little CMS 2.
+/// Handles JPEG/PNG ICC profiles and EXIF orientation, retaining alpha and 16-bit depth.
 
 #pragma once
 
@@ -19,11 +18,10 @@ namespace neroued::vectorizer::detail {
 /// If the file contains an embedded ICC profile (e.g. CMYK JPEG with a print
 /// profile), the pixel data is converted to sRGB. For CMYK JPEGs, the raw
 /// CMYK channels are read via libjpeg and transformed through lcms2.
-/// For files without an ICC profile or with an sRGB profile, this behaves
-/// like cv::imread(..., IMREAD_UNCHANGED).
+/// Untagged images are interpreted as sRGB. Profiled input requires lcms2/libjpeg.
 ///
 /// \param path  Path to the image file.
-/// \return BGR CV_8UC3 image in sRGB color space.
+/// \return Gray/BGR/BGRA uint8 or uint16 image in sRGB, after orientation.
 /// \throws std::runtime_error if the file cannot be loaded.
 cv::Mat LoadImageIcc(const std::string& path);
 
@@ -34,7 +32,7 @@ cv::Mat LoadImageIcc(const std::string& path);
 ///
 /// \param data  Pointer to the image bytes.
 /// \param size  Number of bytes.
-/// \return BGR CV_8UC3 image in sRGB color space.
+/// \return Gray/BGR/BGRA uint8 or uint16 image in sRGB, after orientation.
 /// \throws std::runtime_error if the buffer cannot be decoded.
 cv::Mat LoadImageIcc(const uint8_t* data, size_t size);
 

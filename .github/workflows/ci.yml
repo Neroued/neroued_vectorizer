@@ -15,7 +15,6 @@ concurrency:
 env:
   WIN_VCPKG_ROOT: C:/vcpkg
   WIN_VCPKG_TRIPLET: x64-windows-release
-  WIN_POTRACE_ROOT: C:/potrace
 
 jobs:
   # ── C++ format check (changed files only) ─────────────────────────────────
@@ -81,7 +80,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libopencv-dev libpotrace-dev ninja-build ccache
+            libopencv-dev liblcms2-dev libjpeg-dev zlib1g-dev ninja-build ccache
           mkdir -p ~/.cache/ccache
 
       - name: Cache ccache (Linux)
@@ -107,7 +106,7 @@ jobs:
       # ── macOS ─────────────────────────────────────────────────────────────
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install opencv potrace ninja ccache
+        run: brew install opencv little-cms2 zlib ninja ccache
 
       - name: Cache ccache (macOS)
         if: runner.os == 'macOS'
@@ -135,7 +134,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.WIN_VCPKG_ROOT }}/installed
-          key: vcpkg-win-${{ hashFiles('ci/install-deps-windows.bat', 'ci/potrace-CMakeLists.txt') }}
+          key: vcpkg-win-${{ hashFiles('ci/install-deps-windows.bat') }}
           restore-keys: vcpkg-win-
 
       - name: Install dependencies (Windows)
@@ -152,7 +151,6 @@ jobs:
           cmake -S . -B build -G Ninja
           -DCMAKE_TOOLCHAIN_FILE="${{ env.WIN_VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake"
           -DVCPKG_TARGET_TRIPLET=${{ env.WIN_VCPKG_TRIPLET }}
-          -DPOTRACE_ROOT=${{ env.WIN_POTRACE_ROOT }}
           -DCMAKE_BUILD_TYPE=Release
           -DNV_BUILD_TESTS=ON -DNV_BUILD_APPS=ON
 
@@ -187,18 +185,18 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libopencv-dev libpotrace-dev
+          sudo apt-get install -y --no-install-recommends libopencv-dev liblcms2-dev libjpeg-dev zlib1g-dev
 
       - name: Install system dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install opencv potrace
+        run: brew install opencv little-cms2 zlib
 
       - name: Cache vcpkg packages (Windows)
         if: runner.os == 'Windows'
         uses: actions/cache@v4
         with:
           path: ${{ env.WIN_VCPKG_ROOT }}/installed
-          key: vcpkg-win-${{ hashFiles('ci/install-deps-windows.bat', 'ci/potrace-CMakeLists.txt') }}
+          key: vcpkg-win-${{ hashFiles('ci/install-deps-windows.bat') }}
           restore-keys: vcpkg-win-
 
       - name: Install system dependencies (Windows)
@@ -222,7 +220,7 @@ jobs:
         run: pip install --verbose .
         env:
           CMAKE_TOOLCHAIN_FILE: ${{ env.WIN_VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake
-          SKBUILD_CMAKE_DEFINE: "VCPKG_TARGET_TRIPLET=${{ env.WIN_VCPKG_TRIPLET }};POTRACE_ROOT=${{ env.WIN_POTRACE_ROOT }}"
+          SKBUILD_CMAKE_DEFINE: "VCPKG_TARGET_TRIPLET=${{ env.WIN_VCPKG_TRIPLET }}"
 
       - name: Run tests
         run: |

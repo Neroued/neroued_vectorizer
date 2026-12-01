@@ -1,141 +1,130 @@
 # neroued_vectorizer
 
-将栅格图像转换为 SVG 的 C++20 库，提供 Python 绑定和命令行工具。
+将栅格图像转换为高质量自包含 SVG 的 C++20 矢量化引擎（V3），提供 Python 绑定与命令行工具。
 
-当前保留两条实现：V1 使用颜色分割、共享边界拟合及 Potrace；V2 使用颜色量化、形状排序和逐层 Potrace。两者均为后续算法重写前的现有实现。
+核心管线对标并拓展了 Adobe Illustrator 的两种矢量化拓扑模式——**水密法（Abutting）**与**覆盖叠层法（Overlapping）**——结合连续多类亚像素反混合、渐变预提取、全局动态规划最优三次贝塞尔拟合、解析抗锯齿面积梯度微调与骨架中心线提取，兼顾原尺寸保真、放大几何美感与可编辑性。
 
-![现有实现示例](docs/example.png)
+## 主要特性
+
+- **双拓扑矢量化模式**：
+  - `TraceMethod::Abutting`（水密法）：所有相邻区域共享严格一致的半边拓扑与规范三次贝塞尔曲线，支持 `None`、`ClippedSeamStrokes`（剪裁接缝描边防背景透出）与 `MicroOverlap` 三种接缝策略，并自动合并同色非嵌套区域。
+  - `TraceMethod::Overlapping`（覆盖叠层法）：基于精确包含树自动填实被不透明子区域完全覆盖的孔洞（透明/半透明孔洞保持原样），结合 T 型交点物理遮挡投票与 OKLab 亮度序确定叠放层级，并对非嵌套相邻区域执行限幅解析法向微扩以杜绝缝隙。
+- **自适应多轨管线**：
+  - **Track A（扁平图形连续亚像素反混合）**：自动选择线性光或 sRGB 混合空间，通过 2/3 类单纯形最小二乘、跨边消歧与三次 B 样条隐式等值面恢复 `< 0.15 px` 亚像素轮廓。
+  - **Track B/C（插画与照片感知管线）**：量化前预提取线性渐变与椭圆径向渐变；OKLab-Otsu 分裂聚类 + Lloyd 精炼 + 稀有显著色保护；自适应 JPEG 8×8 去块、仅面向照片的保边双边滤波与扫描光照归一化。
+- **解析几何与中心线**：
+  - **全局 DP 最优三次贝塞尔拟合**：以最少锚点与曲率公平能量求解全局最优 G1 曲线，内置模糊圆角恢复、直线/圆弧/水平垂直吸附、几何图元识别（`<circle>`、`<ellipse>`、`<rect>`、圆角矩形、正多边形）与局部自交/交叉恢复。
+  - **可微解析抗锯齿精修**：基于解析像素面积覆盖率与 Reynolds 输运梯度对高对比度共享曲线执行阻尼 Levenberg-Marquardt 微调，不依赖主循环回渲。
+  - **中心线提取**：Meijster 精确欧氏距离变换 + 圆盘开运算分离宽面与细臂 + Guo-Hall 细化 + 法向墨水积分亚像素宽度估计。
+- **完整色彩与透明支持**：处理 JPEG/PNG ICC 色彩配置与 EXIF 方向，保留 16 位输入；自动区分不透明、抗锯齿抠图边缘、单区域半透明与独立渐变/复杂透明蒙版。
 
 ## Python
-
-```bash
-pip install neroued-vectorizer
-```
 
 ```python
 import neroued_vectorizer as nv
 
+# 默认自动模式
 result = nv.vectorize("input.png")
 result.save("output.svg")
 
-print(result.width, result.height)
-print(result.num_shapes)
-print([color.to_rgb255() for color in result.palette])
+# 使用内置预设（支持 12 种预设）
+cfg = nv.VectorizerConfig.from_preset(nv.TracePreset.FlatLogo)
+cfg.method = nv.TraceMethod.Overlapping
+cfg.compute_quality = True
+result = nv.vectorize("logo.png", cfg)
+
+print(result.width, result.height, result.num_shapes, result.num_anchors)
+print(result.quality.mean_delta_e, result.quality.p95_delta_e)
 ```
 
-`vectorize` 接受文件路径字符串、编码后的图像 `bytes`，或 `uint8` NumPy 数组。数组使用 BGR、BGRA 或灰度格式，形状为 `(H, W, 3)`、`(H, W, 4)` 或 `(H, W)`。
+输入支持文件路径 `str`、编码图像 `bytes`，以及 `uint8` / `uint16` 的灰度、BGR、BGRA NumPy 数组（支持非连续切片）。`alpha == 0` 处的隐藏 RGB 不影响结果。
 
-```python
-from pathlib import Path
-import numpy as np
+### 内置预设
 
-result = nv.vectorize(Path("input.png").read_bytes())
-result = nv.vectorize(np.full((64, 96, 3), 128, dtype=np.uint8))
+`Auto`、`FlatLogo`、`Illustration`、`HighFidelityPhoto`、`LowFidelityPhoto`、`Colors3`、`Colors6`、`Colors16`、`ShadesOfGray`、`BlackAndWhiteLogo`、`TechnicalDrawing`、`LineArt`（也可通过 `VectorizerConfig.from_preset_name("flat_logo")` 按名称构造）。
 
-config = nv.VectorizerConfig()
-config.pipeline_mode = nv.PipelineMode.V2  # 默认 V1
-config.num_colors = 8                     # 默认 0，自动选择
-result = nv.vectorize("input.png", config)
-```
+### 关键配置
 
-结果提供 `svg_content`、`width`、`height`、`num_shapes`、`resolved_num_colors`、`palette` 和 `save(path)`。`Rgb` 使用线性 sRGB 分量，通过 `from_rgb255` / `to_rgb255` 与 8 位 sRGB 转换。
+| 配置 | 默认值 | 含义 |
+|---|---:|---|
+| `mode` | `Auto` | `Auto` / `FlatGraphic` / `Illustration` / `Photo` / `Grayscale` / `BlackAndWhite` / `LineArt` |
+| `method` | `Abutting` | `Abutting`（水密法）或 `Overlapping`（覆盖叠层法） |
+| `seam_strategy` | `ClippedSeamStrokes` | 水密法接缝策略：`None` / `ClippedSeamStrokes` / `MicroOverlap` |
+| `palette` | `Auto` | `Auto` / `Limited` / `FullTone` |
+| `max_colors` | `16` | `Limited` / `Grayscale` 目标色数 `[2, 256]` |
+| `color_detail` | `85.0` | `Auto` / `FullTone` 色彩细节 `[0, 100]` |
+| `path_fidelity` | `60.0` | 曲线拟合紧密度 `[0, 100]` |
+| `corners` | `65.0` | 锐角敏感度 `[0, 100]` |
+| `noise_min_area` | `8` | 最小保留连通域面积（px²，`0` 保留单像素特征） |
+| `detect_gradients` | `true` | 线性与椭圆径向渐变自动检测 |
+| `detect_shapes` | `false` | 闭合轮廓几何图元识别（圆/椭圆/矩形/圆角矩形/正多边形） |
+| `snap_curves_to_lines` | `false` | 直线、圆弧与水平/垂直方向吸附 |
+| `create_fills` / `create_strokes` | `true` / `false` | 填充区域与中心线描边输出开关 |
+| `ignore_background` | `false` | 忽略贴边背景区域 |
+| `auto_grouping` | `true` | 按视觉包含层级输出嵌套 `<g>` 分组 |
+| `analytic_polish` | `true` | 解析抗锯齿覆盖率曲线精修 |
+| `compute_quality` | `false` | 启用后用 LunaSVG 回渲填充 `result.quality`（不参与主流程优化） |
 
-现有配置的完整定义见 [config.h](include/neroued/vectorizer/config.h)，Python 接口见 [类型桩](python/neroued_vectorizer/_core.pyi)。`smoothness`、SLIC、亚像素和薄线参数主要用于 V1；V2 使用不同的路径优化策略，部分参数含义不同。
+## Web 可视化调试面板
 
-当前透明度处理只区分 alpha 为零和非零，不保留半透明。完全透明输入在 V2 中会报错；透明像素的隐藏 RGB 仍可能影响分色。V1 的共享边界阶段也不代表最终输出具有严格的无重叠保证。
-
-## 依赖与构建
-
-| 依赖 | 用途 |
-|---|---|
-| OpenCV ≥ 4.5 | 图像解码和处理，使用 core、imgproc、imgcodecs |
-| Potrace | 位图轮廓追踪 |
-| spdlog、Clipper2 | 日志与几何运算；支持仓库子模块、已安装库或 CMake 自动获取 |
-| lcms2、libjpeg | 可选的 JPEG ICC 色彩管理 |
-| OpenMP | 可选的并行计算 |
-| pybind11、scikit-build-core、setuptools-scm | Python 构建时使用 |
-| GoogleTest | C++ 测试构建时自动获取 |
-
-Ubuntu / Debian：
+仓库内置基于 FastAPI 的交互式 Web Studio（[web/app.py](web/app.py)），支持本地图片上传/拖拽/剪贴板粘贴、内置测试示例、全部参数与 12 种预设实时调节、水密法/覆盖叠层法一键切换、**左右同步对比**与**卷帘拖动对比**、滚轮锚点缩放（10%–3200%）与拖拽平移、轮廓线框检视、实时 $\Delta E$ 质量指标、调色板吸色与 SVG 导出：
 
 ```bash
-sudo apt install libopencv-dev libpotrace-dev liblcms2-dev libjpeg-dev
+python3 web/app.py
+# 默认监听 http://127.0.0.1:8765，可指定 --host 0.0.0.0 --port 8080
 ```
 
-macOS：
-
-```bash
-brew install opencv potrace little-cms2 jpeg
-```
-
-Windows 依赖构建见 [ci/install-deps-windows.bat](ci/install-deps-windows.bat)。
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-ctest --test-dir build --output-on-failure
-```
-
-| CMake 选项 | 默认值 | 用途 |
-|---|---|---|
-| `NV_BUILD_APPS` | ON | 构建 `raster_to_svg` |
-| `NV_BUILD_TESTS` | ON | 构建 C++ 接口测试 |
-| `NV_BUILD_PYTHON` | OFF | 构建 Python 扩展，需要 pybind11 |
-
-仅构建核心库：
-
-```bash
-cmake -S . -B build -DNV_BUILD_APPS=OFF -DNV_BUILD_TESTS=OFF
-cmake --build build -j
-```
-
-`cmake --install build --prefix <prefix>` 安装头文件、静态库，以及已启用的 CLI / Python 扩展。
-
-从源码构建并测试 Python 包：
-
-```bash
-python -m pip install .
-python -m pip install pytest
-python -m pytest python/tests -q
-```
-
-Python 测试使用内嵌小图，不需要额外图片集或 Python 图像解码库。当前测试覆盖接口和文件输出；图像质量、拓扑及性能需在算法重写时另行验证。
+依赖：`fastapi`、`uvicorn`（以及已安装的 `neroued_vectorizer`、`opencv-python`、`numpy`）。
 
 ## 命令行
 
 ```bash
 ./build/apps/raster_to_svg --image input.png --out output.svg
-./build/apps/raster_to_svg --image input.png --out output.svg --pipeline v2
+./build/apps/raster_to_svg --image logo.png --preset flat_logo --quality
+./build/apps/raster_to_svg --image poster.png --method overlapping --colors 16 --shapes
+./build/apps/raster_to_svg --image sketch.png --preset line_art --max-stroke-width 8
 ```
 
-省略 `--out` 时输出到输入文件同目录的 `.svg` 文件。常用参数为 `--colors`、`--pipeline` 和 `--log-level`；完整参数见 `--help`。
+完整选项见 `./build/apps/raster_to_svg --help`。
 
-## C++ 集成
+## C++
 
 ```cmake
-add_subdirectory(path/to/neroued_vectorizer EXCLUDE_FROM_ALL)
+add_subdirectory(path/to/neroued_vectorizer)
 target_link_libraries(your_target PRIVATE neroued::vectorizer)
 ```
 
 ```cpp
 #include <neroued/vectorizer/vectorizer.h>
 
-neroued::vectorizer::VectorizerConfig config;
-config.num_colors = 8;
-auto result = neroued::vectorizer::Vectorize("input.png", config);
+auto cfg = neroued::vectorizer::VectorizerConfig::FromPreset(
+    neroued::vectorizer::TracePreset::FlatLogo);
+auto result = neroued::vectorizer::Vectorize("logo.png", cfg);
 ```
 
-`Vectorize` 另有编码图像缓冲区和 `cv::Mat` 重载，见 [vectorizer.h](include/neroued/vectorizer/vectorizer.h)。
+公共头文件见 [include/neroued/vectorizer/](include/neroued/vectorizer/)，Python 类型声明见 [_core.pyi](python/neroued_vectorizer/_core.pyi)。
 
-## 仓库与发布
+## 构建与测试
 
-- `include/`、`src/`：公共 C++ 接口与核心实现。
-- `python/`：Python 包、绑定、类型桩及接口测试。
-- `apps/`：矢量化 CLI。
-- `tests/`：C++ 公共输入输出测试。
-- `ci/`、`.github/workflows/`：跨平台构建、测试与 wheel 发布。
-- 模块定位及开发要求见 [AGENTS.md](AGENTS.md)。
+| 依赖 | 用途 |
+|---|---|
+| OpenCV ≥ 4.5 | 图像解码、基础矩阵运算与小规模线性求解 |
+| zlib | PNG ICC 解压 |
+| lcms2 + libjpeg（可选） | JPEG/PNG ICC 转换、CMYK JPEG |
+| spdlog | 日志 |
+| LunaSVG 3.5.0 | 可选质量评估（`compute_quality=true`）与测试回渲，CMake 自动获取 |
+| pybind11 / scikit-build-core | Python 绑定构建 |
+| GoogleTest | C++ 单元测试与基准，CMake 自动获取 |
 
-版本号由 Git 标签派生。发布工作流将 `v*` 预发布标签上传到 TestPyPI，正式标签上传到 PyPI；源码包与 wheels 一起构建。当前 wheel 矩阵为 Python 3.10–3.14、Linux x86_64、macOS arm64 和 Windows x86_64。
+核心引擎不再依赖 Potrace 或 Clipper2，跨平台多线程直接使用标准 C++20 `std::thread`。
 
-本项目使用 [GPL-3.0-or-later](LICENSE) 许可证。
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNV_BUILD_TESTS=ON -DNV_BUILD_APPS=ON -DNV_BUILD_PYTHON=OFF
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+
+python -m pip install . --config-settings=build-dir=build
+python -m pytest python/tests -q
+```
+
+许可证：[GPL-3.0-or-later](LICENSE)。

@@ -30,10 +30,10 @@ VectorizerResult Vectorize(const std::string& image_path, const VectorizerConfig
 VectorizerResult Vectorize(const uint8_t* image_data, size_t image_size,
                            const VectorizerConfig& config = {});
 
-/// Vectorize a BGR cv::Mat to SVG.
+/// Vectorize a uint8 or uint16 BGR/BGRA/GRAY cv::Mat to SVG.
 ///
 /// \param bgr_image   Input image in BGR/BGRA/GRAY format.
-/// \note              For BGRA input, pixels with alpha==0 are excluded from vectorization.
+/// \note              Alpha is preserved; RGB under zero alpha has no effect.
 /// \param config      Pipeline configuration.
 /// \return            Vectorization result with SVG content.
 VectorizerResult Vectorize(const cv::Mat& bgr_image, const VectorizerConfig& config = {});

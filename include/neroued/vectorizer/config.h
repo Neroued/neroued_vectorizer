@@ -1,85 +1,104 @@
 #pragma once
 
 /// \file config.h
-/// \brief Configuration for the vectorization pipeline.
+/// \brief Configuration options and presets for the V3 raster-to-SVG vectorization engine.
+
+#include <string>
 
 namespace neroued::vectorizer {
 
-/// Pipeline implementation selector.
-enum class PipelineMode {
-    V1, ///< Original boundary-graph + cutout pipeline.
-    V2, ///< Stacking model: per-layer Potrace with depth ordering.
+/// High-level tracing mode controlling the segmentation and geometry strategy.
+enum class TraceMode {
+    Auto,          ///< Automatically classifies flat graphic, illustration, or photo.
+    FlatGraphic,   ///< Continuous multi-class subpixel unmixing for logos, icons, and flat art.
+    Illustration,  ///< Gradient-aware perceptual palette tracing for illustrations and posters.
+    Photo,         ///< Edge-preserving smoothing + smooth-contour full-tone tracing for photos.
+    Grayscale,     ///< Perceptual luminance quantization with optional grayscale gradients.
+    BlackAndWhite, ///< Local-paper-aware luminance thresholding for ink and high-contrast art.
+    LineArt,       ///< Centerline extraction with subpixel ink-centroid widths for sketches/CAD.
 };
 
-/// Configuration for the vectorization pipeline.
+/// Composition topology for adjacent color regions.
+enum class TraceMethod {
+    Abutting,    ///< Watertight planar partition: adjacent shapes share exact Bézier boundaries.
+    Overlapping, ///< Layered stacking: outer shapes fill enclosed holes solid; siblings overlap
+                 ///< cleanly.
+};
+
+/// Seam mitigation strategy for Abutting mode in independent-AA SVG renderers.
+enum class SeamStrategy {
+    None,               ///< Pure geometric abutting paths with zero extra elements.
+    ClippedSeamStrokes, ///< Exact-Bézier under-strokes along interior shared edges, clipped to
+                        ///< opaque silhouette.
+    MicroOverlap,       ///< Subpixel analytic normal offset on lower shared interior curves.
+};
+
+/// Color palette selection strategy (for Illustration / Photo / Auto modes).
+enum class PaletteMode {
+    Auto, ///< Exact flat colors (+ rare salient colors) on flat art; adaptive full-tone on photos.
+    Limited,  ///< Fixed upper bound of max_colors via OKLab-Otsu divisive clustering + Lloyd
+              ///< refinement.
+    FullTone, ///< Dense tone representation controlled by color_detail [0, 100] with noise-split
+              ///< merging.
+};
+
+/// Built-in presets matching common vectorization workflows.
+enum class TracePreset {
+    Auto,
+    FlatLogo,
+    Illustration,
+    HighFidelityPhoto,
+    LowFidelityPhoto,
+    Colors3,
+    Colors6,
+    Colors16,
+    ShadesOfGray,
+    BlackAndWhiteLogo,
+    TechnicalDrawing,
+    LineArt,
+};
+
+/// Complete configuration for the V3 vectorization pipeline.
 struct VectorizerConfig {
-    PipelineMode pipeline_mode = PipelineMode::V1; ///< Which pipeline implementation to use.
+    // ── Mode & Topology ──────────────────────────────────────────────────────
+    TraceMode mode             = TraceMode::Auto;
+    TraceMethod method         = TraceMethod::Abutting;
+    SeamStrategy seam_strategy = SeamStrategy::ClippedSeamStrokes;
 
-    // ── Color segmentation ──────────────────────────────────────────────────
-    int num_colors      = 0;  ///< K-Means palette size. 0 = auto-detect optimal count.
-    int min_region_area = 50; ///< Force-merge regions smaller than this (pixels²).
+    // ── Color & Tone ─────────────────────────────────────────────────────────
+    PaletteMode palette = PaletteMode::Auto;
+    int max_colors      = 16;   ///< Target color count for Limited/Grayscale, in [2, 256].
+    double color_detail = 85.0; ///< Detail level for Auto/FullTone, in [0, 100].
+    int threshold       = 128;  ///< Luminance threshold for BlackAndWhite, in [0, 255].
 
-    // ── Curve fitting ───────────────────────────────────────────────────────
-    float curve_fit_error = 0.8f; ///< Schneider curve fitting error threshold (pixels).
-    float corner_angle_threshold =
-        135.0f;              ///< Corner detection threshold angle in degrees for curve splitting.
-    float smoothness = 0.5f; ///< Contour smoothness [0,1]. 0 = preserve all detail, 1 = maximum
-                             ///< smoothing. Controls decimation epsilon, smoothing displacement
-                             ///< and iterations on assembled contours.
+    // ── Geometry & Denoising ─────────────────────────────────────────────────
+    double path_fidelity = 60.0; ///< Curve fitting tightness [0, 100] (higher = tighter).
+    double corners       = 65.0; ///< Sharp-corner sensitivity [0, 100] (higher = more corners).
+    int noise_min_area   = 8;    ///< Minimum connected component area (px^2) to keep, >= 0.
 
-    // ── Preprocessing ───────────────────────────────────────────────────────
-    float smoothing_spatial = 15.0f; ///< Mean Shift spatial window radius.
-    float smoothing_color   = 25.0f; ///< Mean Shift color window radius.
-    int upscale_short_edge =
-        600; ///< Auto-upscale when image short edge is below this threshold (0 disables).
-    int max_working_pixels =
-        3000000; ///< Auto-downscale when input pixels exceed this threshold (0 disables).
+    // ── Advanced Features ────────────────────────────────────────────────────
+    bool detect_gradients =
+        true; ///< Extract linear and elliptical radial gradients before quantization.
+    bool detect_shapes =
+        false; ///< Snap clean closed loops to exact circles/ellipses/rects/polygons.
+    bool snap_curves_to_lines =
+        false; ///< Straighten nearly-linear spans, circular arcs, and H/V lines.
+    bool create_fills       = true;  ///< Emit filled area shapes.
+    bool create_strokes     = false; ///< Extract thin features as stroked centerlines.
+    double max_stroke_width = 10.0;  ///< Maximum feature width (px) traced as a centerline stroke.
+    bool preserve_alpha     = true;  ///< Preserve transparency (cutout AA, opacity, or alpha mask).
+    bool ignore_background  = false; ///< Omit background regions touching the image border.
+    bool auto_grouping = true; ///< Emit nested <g> groups reflecting visual containment hierarchy.
+    bool analytic_polish = true; ///< Refine shared Bézier curves against analytical pixel coverage.
+    bool compute_quality = false;   ///< Render final SVG via LunaSVG to populate QualityMetrics.
+    int max_anchors      = 2000000; ///< Memory/complexity safety guard on total Bézier anchors.
 
-    // ── Segmentation ────────────────────────────────────────────────────────
-    int slic_region_size   = 20;   ///< SLIC target region size for multicolor mode.
-    float slic_compactness = 6.0f; ///< SLIC compactness (lower = follow color edges more).
-    float edge_sensitivity = 0.8f; ///< Edge-aware SLIC spatial weight reduction [0,1].
-    int refine_passes      = 6;    ///< Boundary label refinement iterations (0 disables).
-    float max_merge_color_dist =
-        200.0f; ///< Max LAB ΔE² for small-region merging (higher = merge more aggressively).
+    /// Construct a configuration from a built-in preset.
+    static VectorizerConfig FromPreset(TracePreset preset);
 
-    // ── Subpixel boundary refinement ────────────────────────────────────────
-    bool enable_subpixel_refine     = true; ///< Gradient-guided sub-pixel boundary refinement.
-    float subpixel_max_displacement = 0.7f; ///< Max normal displacement for sub-pixel refine (px).
-
-    // ── Anti-aliasing detection ──────────────────────────────────────────────
-    bool enable_antialias_detect = false; ///< Detect AA mixed-edge pixels for better boundaries.
-    float aa_tolerance = 10.0f; ///< Max LAB Delta-E for a pixel to qualify as an AA blend.
-
-    // ── Thin-line enhancement ───────────────────────────────────────────────
-    float thin_line_max_radius =
-        2.5f; ///< Distance-transform radius threshold for thin-line extraction.
-
-    // ── SVG output ──────────────────────────────────────────────────────────
-    bool svg_enable_stroke = true; ///< Optional stroke output for visual debugging.
-    float svg_stroke_width = 0.5f; ///< Stroke width when svg_enable_stroke is true.
-
-    // ── Detail / node-count control ─────────────────────────────────────────
-    float detail_level = -1.0f; ///< Unified detail control [0,1]. When >= 0, auto-derives
-                                ///< curve_fit_error and contour_simplify unless they were
-                                ///< explicitly set. -1 means disabled (use explicit params).
-    float merge_segment_tolerance =
-        0.05f; ///< Max control-point deviation (fraction of chord) to merge near-linear Bezier
-               ///< segments. 0 disables merging.
-
-    // ── Potrace pipeline knobs ──────────────────────────────────────────────
-    float min_contour_area   = 10.0f; ///< Discard shapes smaller than this (pixels²).
-    float min_hole_area      = 4.0f;  ///< Minimum hole area retained in final paths.
-    float contour_simplify   = 0.45f; ///< Contour simplification strength (larger => fewer nodes).
-    bool enable_coverage_fix = true;  ///< Patch uncovered pixels after vectorization.
-    float min_coverage_ratio =
-        0.998f; ///< Global coverage ratio trigger; lower values tolerate more missing pixels.
-    float max_unpatched_gap_area =
-        0.0f; ///< Patch local gaps larger than this area even when global coverage passes. Negative
-              ///< disables the local-gap trigger.
-
-    // ── Diagnostics ──────────────────────────────────────────────────────────
-    bool enable_depth_validation = false; ///< V2 only: run depth order validation (diagnostic).
+    /// Construct a configuration from a case-insensitive preset name (e.g. "flat_logo", "High
+    /// Fidelity Photo").
+    static VectorizerConfig FromPresetName(const std::string& name);
 };
 
 } // namespace neroued::vectorizer

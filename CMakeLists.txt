@@ -17,7 +17,7 @@ if(NOT NV_VERSION)
     set(NV_VERSION "0.0.0")
 endif()
 
-project(neroued_vectorizer VERSION ${NV_VERSION} LANGUAGES CXX)
+project(neroued_vectorizer VERSION ${NV_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,7 +32,9 @@ option(NV_BUILD_TESTS "Build unit tests" ON)
 option(NV_BUILD_PYTHON "Build Python bindings (requires pybind11)" OFF)
 
 # ── Dependencies ─────────────────────────────────────────────────────────────
+find_package(Threads REQUIRED)
 find_package(OpenCV 4.5 REQUIRED COMPONENTS core imgproc imgcodecs)
+find_package(ZLIB REQUIRED)
 
 include(FetchContent)
 
@@ -53,79 +55,43 @@ elseif(NOT TARGET spdlog::spdlog_header_only)
     endif()
 endif()
 
-# Clipper2
-if(NOT TARGET Clipper2 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/clipper2/CPP/CMakeLists.txt")
-    set(CLIPPER2_UTILS OFF CACHE BOOL "" FORCE)
-    set(CLIPPER2_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(CLIPPER2_TESTS OFF CACHE BOOL "" FORCE)
-    set(CLIPPER2_USINGZ "OFF" CACHE STRING "" FORCE)
-    add_subdirectory(3rdparty/clipper2/CPP EXCLUDE_FROM_ALL)
-    if(TARGET Clipper2)
-        target_compile_options(Clipper2 PRIVATE
-            $<$<CXX_COMPILER_ID:MSVC>:/w>
-            $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-w>)
-    endif()
-elseif(NOT TARGET Clipper2)
-    find_package(Clipper2 QUIET)
-    if(NOT Clipper2_FOUND)
-        set(CLIPPER2_UTILS OFF CACHE BOOL "" FORCE)
-        set(CLIPPER2_EXAMPLES OFF CACHE BOOL "" FORCE)
-        set(CLIPPER2_TESTS OFF CACHE BOOL "" FORCE)
-        set(CLIPPER2_USINGZ "OFF" CACHE STRING "" FORCE)
-        FetchContent_Declare(clipper2
-            GIT_REPOSITORY https://github.com/AngusJohnson/Clipper2.git
-            GIT_TAG Clipper2_2.0.1
-            GIT_SHALLOW TRUE
-            SOURCE_SUBDIR CPP)
-        FetchContent_MakeAvailable(clipper2)
-        if(TARGET Clipper2)
-            target_compile_options(Clipper2 PRIVATE
-                $<$<CXX_COMPILER_ID:MSVC>:/w>
-                $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-w>)
-        endif()
-    endif()
-endif()
-
-# Potrace — pass -DPOTRACE_ROOT=<prefix> on Windows; Linux/macOS use system paths
-find_library(POTRACE_LIBRARY potrace
-    HINTS ${POTRACE_ROOT}/lib ${POTRACE_ROOT})
-find_path(POTRACE_INCLUDE_DIR potracelib.h
-    HINTS ${POTRACE_ROOT}/include ${POTRACE_ROOT})
-if(NOT POTRACE_LIBRARY OR NOT POTRACE_INCLUDE_DIR)
-    message(FATAL_ERROR
-        "Potrace is required but was not found.\n"
-        "  Linux/Debian: sudo apt install libpotrace-dev\n"
-        "  macOS:        brew install potrace\n"
-        "  Windows:      set POTRACE_ROOT to installation prefix")
+# Optional quality-evaluation renderer (used only when compute_quality=true and in tests).
+if(NOT TARGET lunasvg::lunasvg)
+    set(LUNASVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(LUNASVG_DISABLE_LOAD_SYSTEM_FONTS ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(lunasvg
+        GIT_REPOSITORY https://github.com/sammycage/lunasvg.git
+        GIT_TAG v3.5.0
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(lunasvg)
 endif()
 
 # ── Main library ─────────────────────────────────────────────────────────────
 add_library(neroued_vectorizer STATIC
-    src/vectorizer.cpp
+    src/config.cpp
     src/logging.cpp
+    src/vectorizer.cpp
     src/pipeline.cpp
-    src/preprocess/preprocess.cpp
-    src/segment/color_segment.cpp
-    src/segment/slic.cpp
-    src/segment/morphology.cpp
-    src/boundary/boundary_graph.cpp
-    src/boundary/subpixel_refine.cpp
-    src/boundary/aa_detector.cpp
-    src/contour/assembly.cpp
-    src/contour/thin_line.cpp
-    src/curve/bezier.cpp
-    src/curve/fitting.cpp
-    src/trace/potrace.cpp
-    src/trace/coverage.cpp
-    src/trace/topology.cpp
-    src/output/svg_writer.cpp
-    src/output/shape_merge.cpp
     src/detail/icc_utils.cpp
-    src/pipeline_v2.cpp
-    src/stacking/depth_order.cpp
-    src/stacking/shape_extend.cpp
-    src/quantize/color_quantize.cpp
-    src/curve/path_optimize.cpp)
+    src/preprocess/deblock.cpp
+    src/preprocess/denoise_filter.cpp
+    src/preprocess/normalize.cpp
+    src/paint/gradient_detect.cpp
+    src/paint/quantize.cpp
+    src/paint/edge_settle.cpp
+    src/paint/soft_unmix.cpp
+    src/topology/planar_builder.cpp
+    src/topology/subpixel_crack.cpp
+    src/topology/junctions.cpp
+    src/geometry/primitives.cpp
+    src/geometry/dp_bezier.cpp
+    src/geometry/analytic_polish.cpp
+    src/geometry/centerline.cpp
+    src/compose/abutting.cpp
+    src/compose/overlapping.cpp
+    src/compose/alpha_compose.cpp
+    src/output/write_svg.cpp
+    src/eval/quality.cpp)
 
 add_library(neroued::vectorizer ALIAS neroued_vectorizer)
 
@@ -134,18 +100,16 @@ target_include_directories(neroued_vectorizer
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>
     PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${POTRACE_INCLUDE_DIR})
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_link_libraries(neroued_vectorizer
     PUBLIC
         opencv_core opencv_imgproc opencv_imgcodecs
         spdlog::spdlog_header_only
     PRIVATE
-        Clipper2
-        ${POTRACE_LIBRARY})
-
-target_compile_definitions(neroued_vectorizer PRIVATE NV_HAS_POTRACE=1)
+        Threads::Threads
+        lunasvg::lunasvg
+        ZLIB::ZLIB)
 
 # Optional: lcms2 + libjpeg for ICC color management
 find_library(LCMS2_LIBRARY lcms2)
@@ -160,14 +124,10 @@ if(LCMS2_LIBRARY AND LCMS2_INCLUDE_DIR)
     endif()
 endif()
 
-# Optional: OpenMP
-find_package(OpenMP)
-if(OpenMP_CXX_FOUND)
-    target_link_libraries(neroued_vectorizer PUBLIC OpenMP::OpenMP_CXX)
-endif()
-
 # Compiler flags
 target_compile_options(neroued_vectorizer PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/W3>
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra>
     $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/O2>
     $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<CONFIG:Release>>:-O3>
     $<$<AND:$<NOT:$<CXX_COMPILER_ID:MSVC>>,$<CONFIG:RelWithDebInfo>>:-O2 -g>)

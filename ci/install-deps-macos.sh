@@ -8,7 +8,7 @@ set -euo pipefail
 # to avoid pulling ffmpeg/vtk/openexr/tesseract into repaired wheels.
 
 OPENCV_VER="4.14.0"
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 
 brew install cmake ninja little-cms2 jpeg-turbo
 
